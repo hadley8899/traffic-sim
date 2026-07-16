@@ -1,19 +1,19 @@
-import type { MobilParams } from "./types";
+import type {MobilParams} from "./types";
 
 /**
  * Bumper-to-bumper gap on a ring of length L, clamped to a small positive value
  * so IDM never divides by zero when vehicles are bunched.
  */
 export function ringGap(
-  leaderPos: number,
-  followerPos: number,
-  leaderLength: number,
-  L: number,
+    leaderPos: number,
+    followerPos: number,
+    leaderLength: number,
+    L: number,
 ): number {
-  let g = leaderPos - followerPos - leaderLength;
-  g %= L;
-  if (g < 0) g += L;
-  return g < 0.01 ? 0.01 : g;
+    let g = leaderPos - followerPos - leaderLength;
+    g %= L;
+    if (g < 0) g += L;
+    return g < 0.01 ? 0.01 : g;
 }
 
 /**
@@ -33,21 +33,21 @@ export function ringGap(
  * null if it should be rejected. Higher incentive = more desirable change.
  */
 export function mobilIncentive(
-  aSelfNew: number,
-  aSelfOld: number,
-  aNewFollNew: number,
-  aNewFollOld: number,
-  aOldFollNew: number,
-  aOldFollOld: number,
-  p: MobilParams,
+    aSelfNew: number,
+    aSelfOld: number,
+    aNewFollNew: number,
+    aNewFollOld: number,
+    aOldFollNew: number,
+    aOldFollOld: number,
+    p: MobilParams,
 ): number | null {
-  // Safety: do not force the prospective new follower to brake harder than bSafe.
-  if (aNewFollNew < -p.bSafe) return null;
+    // Safety: do not force the prospective new follower to brake harder than bSafe.
+    if (aNewFollNew < -p.bSafe) return null;
 
-  const advantageSelf = aSelfNew - aSelfOld;
-  const disadvantageOthers =
-    aNewFollOld - aNewFollNew + (aOldFollOld - aOldFollNew);
+    const advantageSelf = aSelfNew - aSelfOld;
+    const disadvantageOthers =
+        aNewFollOld - aNewFollNew + (aOldFollOld - aOldFollNew);
 
-  const incentive = advantageSelf - p.politeness * disadvantageOthers;
-  return incentive > p.threshold ? incentive : null;
+    const incentive = advantageSelf - p.politeness * disadvantageOthers;
+    return incentive > p.threshold ? incentive : null;
 }

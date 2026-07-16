@@ -34,8 +34,8 @@ Renderer  (Pixi, read-only)       src/render/  draws sim state, interpolates
 ### Key invariants
 
 - **The sim core has zero rendering/DOM imports.** It is deterministic and
-  unit-tested, and is written in a WASM-portable style (Structure-of-Arrays,
-  scalar float math) so the hot loop can be ported to Rust later.
+  unit-tested, and is written in a predictable Structure-of-Arrays style with
+  scalar float math for good performance.
 - **Fixed timestep** (`SIM_DT = 1/60`). The simulation only ever advances in
   steps of this size; playback speed changes *how many* ticks run per frame,
   never the step size. Same config → identical run, every time.
@@ -65,4 +65,4 @@ npm run typecheck  # strict type check
 | **M3 ✅** | Network core (segment graph, routing, sources/sinks), priority-merge gap acceptance, arbitrary-geometry renderer |
 | **M4 ✅** | Junction library (merge · signalised cross · roundabout · ring), fixed-time signals, JSON save/load |
 | **M5 ✅** | Live speed/throughput chart (uPlot), queue & travel-time metrics, pin-to-compare scenario table |
-| M6 | Optional: Rust/WASM hot loop, 3D view, freeform road editor |
+| M6 | Optional: freeform road editor |

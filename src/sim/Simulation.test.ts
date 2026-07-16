@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Simulation, DEFAULT_CONFIG } from "./Simulation";
+import { offsetPose } from "./geometry";
 
 const DT = 1 / 60;
 
@@ -95,6 +96,41 @@ describe("live parameter updates", () => {
 });
 
 describe("roundabout", () => {
+  it("uses tangent-continuous entry and exit flares", () => {
+    const sim = new Simulation({ ...DEFAULT_CONFIG, scenario: "roundabout", armRate: 0 });
+    const segments = sim.net.segments;
+    const angleDelta = (a: number, b: number) =>
+      Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+
+    const entries = segments.filter((segment) => segment.control === "yield");
+    expect(entries).toHaveLength(4);
+    for (const entry of entries) {
+      const approach = segments.find((segment) => segment.successors.includes(entry.id))!;
+      const circle = segments[entry.successors[0]];
+      const line = entry.geom.poseAt(0);
+      const merge = circle.geom.poseAt(0);
+      const lineRadius = Math.hypot(line.x, line.y);
+      const mergeRadius = Math.hypot(merge.x, merge.y);
+      expect(lineRadius).toBeGreaterThan(mergeRadius + entry.laneWidth / 2 + 1);
+      expect(angleDelta(approach.geom.poseAt(approach.length).heading, entry.geom.poseAt(0).heading)).toBeLessThan(1e-6);
+      expect(angleDelta(entry.geom.poseAt(entry.length).heading, circle.geom.poseAt(0).heading)).toBeLessThan(1e-6);
+    }
+
+    const exits = segments.filter(
+      (segment) =>
+        segment.kind === "conn" &&
+        segment.control === "none" &&
+        segment.successors.some((id) => segments[id].isSink),
+    );
+    expect(exits).toHaveLength(4);
+    for (const exit of exits) {
+      const circle = segments.find((segment) => segment.successors.includes(exit.id))!;
+      const departure = segments[exit.successors[0]];
+      expect(angleDelta(circle.geom.poseAt(circle.length).heading, exit.geom.poseAt(0).heading)).toBeLessThan(1e-6);
+      expect(angleDelta(exit.geom.poseAt(exit.length).heading, departure.geom.poseAt(0).heading)).toBeLessThan(1e-6);
+    }
+  });
+
   it("circulates entering traffic and discharges it at the exits", () => {
     const sim = new Simulation({ ...DEFAULT_CONFIG, scenario: "roundabout", armRate: 500 });
     for (let t = 0; t < 6000; t++) sim.step(DT);
@@ -104,6 +140,19 @@ describe("roundabout", () => {
 });
 
 describe("priority merge — gap acceptance", () => {
+  it("places the give-way line beside but outside the main carriageway", () => {
+    const sim = new Simulation({ ...DEFAULT_CONFIG, scenario: "merge" });
+    const { mergeConn } = mergeSegs(sim);
+    const mainRoad = sim.net.segments[mergeConn.successors[0]];
+    const line = mergeConn.geom.poseAt(0);
+    const left = offsetPose(line, -mergeConn.laneWidth / 2);
+    const right = offsetPose(line, mergeConn.laneWidth / 2);
+    const nearestY = Math.min(Math.abs(left.y), Math.abs(right.y));
+
+    expect(Math.abs(line.y)).toBeLessThan(12);
+    expect(nearestY).toBeGreaterThan(mainRoad.laneWidth / 2 + 1);
+  });
+
   it("a minor-road vehicle merges and reaches the sink when the major road is clear", () => {
     const sim = new Simulation({
       ...DEFAULT_CONFIG,
