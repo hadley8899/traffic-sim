@@ -1,100 +1,85 @@
-import {useEffect, useRef, useState} from "react";
-import {MapPinned, Menu, X} from "lucide-react";
-import {Engine} from "./app/Engine";
-import {SCENARIOS} from "./sim/scenarios";
-import {useStore} from "./ui/store";
-import {Controls} from "./ui/Controls";
-import {Stats} from "./ui/Stats";
-import {ChartPanel} from "./ui/ChartPanel";
+import { useEffect, useRef, useState } from "react";
+import { Game } from "./app/game";
+import { listen } from "./app/input";
+import { Help, Maps, Result } from "./ui/Dialogs";
+import { Inspector } from "./ui/Inspector";
+import { Stats } from "./ui/Stats";
+import { Toolbar } from "./ui/Toolbar";
+import { TopBar } from "./ui/TopBar";
+import { GameContext, useGame } from "./ui/useGame";
 
-export function App() {
-    const hostRef = useRef<HTMLDivElement>(null);
-    const engineRef = useRef<Engine | null>(null);
-    const [sidebarOpen, setSidebarOpen] = useState(false);
-    const scenario = useStore((state) => state.config.scenario);
-    const scenarioLabel = SCENARIOS.find((item) => item.id === scenario)?.label ?? scenario;
+export function App({ game }: { game: Game }) {
+  return (
+    <GameContext.Provider value={game}>
+      <Play />
+    </GameContext.Provider>
+  );
+}
 
-    // Mount the engine once against the canvas host.
-    useEffect(() => {
-        const host = hostRef.current;
-        if (!host) return;
+const SEEN = "traffic.seen";
 
-        const engine = new Engine();
-        engineRef.current = engine;
-        engine.onMetrics = (m) => useStore.getState().setMetrics(m);
-        engine.onHistory = (h) => useStore.getState().setHistory(h);
-
-        let disposed = false;
-        engine
-            .mount(host)
-            .then(() => {
-                // If the component unmounted while init was in flight, tear down now.
-                if (disposed) engine.destroy();
-            })
-            // Surface init failures loudly — a rejected mount otherwise leaves a
-            // blank canvas with no error (the renderer never starts its loop).
-            .catch((err) => console.error("Engine mount failed:", err));
-
-        return () => {
-            disposed = true;
-            engineRef.current = null;
-            // Only destroy synchronously if init already finished; otherwise the
-            // .then above handles it once the async mount resolves.
-            if (engine.mounted) engine.destroy();
-        };
-    }, []);
-
-    // Push UI state changes into the engine.
-    useEffect(
-        () =>
-            useStore.subscribe((state, prev) => {
-                const engine = engineRef.current;
-                if (!engine) return;
-                if (state.idm !== prev.idm) engine.setIdm(state.idm);
-                if (state.mobil !== prev.mobil) engine.setMobil(state.mobil);
-                if (state.config !== prev.config) engine.setConfig(state.config);
-                if (state.speed !== prev.speed) engine.speed = state.speed;
-                if (state.playing !== prev.playing) engine.setPlaying(state.playing);
-            }),
-        [],
-    );
-
-    return (
-        <div className="app">
-            <button
-                className={`sidebar-toggle${sidebarOpen ? " sidebar-toggle--open" : ""}`}
-                aria-label={sidebarOpen ? "Close controls" : "Open controls"}
-                onClick={() => setSidebarOpen((o) => !o)}
-            >
-                {sidebarOpen ? <X size={20}/> : <Menu size={20}/>}
-            </button>
-
-            {sidebarOpen && (
-                <div
-                    className="sidebar-backdrop"
-                    role="button"
-                    tabIndex={0}
-                    aria-label="Close controls"
-                    onClick={() => setSidebarOpen(false)}
-                    onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === "Escape") setSidebarOpen(false);
-                    }}
-                />
-            )}
-
-            <aside className={`sidebar${sidebarOpen ? " sidebar--open" : ""}`}>
-                <Controls/>
-            </aside>
-
-            <main className="viewport">
-                <div ref={hostRef} className="canvas-host"/>
-                <div className="scene-label">
-                    <span className="scene-icon"><MapPinned size={17}/></span>
-                    <span><strong>{scenarioLabel}</strong><small>Network view</small></span>
-                </div>
-                <Stats/>
-                <ChartPanel/>
-            </main>
+function Play() {
+  const game = useGame();
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [open, setOpen] = useState<"maps" | "help" | null>(null);
+  const [tip, setTip] = useState(() => {
+    try {
+      return !localStorage.getItem(SEEN);
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    const stopDrawing = game.attach(canvas.current!);
+    const stopListening = listen(canvas.current!, game);
+    return () => {
+      stopListening();
+      stopDrawing();
+    };
+  }, [game]);
+  const seen = () => {
+    setTip(false);
+    try {
+      localStorage.setItem(SEEN, "1");
+    } catch {
+      // Private browsing: it will just show again.
+    }
+  };
+  const empty = game.map.roads.length === 0;
+  return (
+    <main className={game.night ? "play night" : "play"}>
+      <canvas ref={canvas} aria-label="The map. Use the toolbar to draw roads." />
+      <TopBar onMaps={() => setOpen("maps")} onHelp={() => setOpen("help")} />
+      <Stats />
+      <Inspector />
+      {empty && !game.start && (
+        <div className="empty">
+          <h1>An empty field</h1>
+          <p>Click to start your first road, then click where it should end.</p>
         </div>
-    );
+      )}
+      {tip && !empty && !game.chosen && game.tool === "select" && (
+        <div className="card tip">
+          <p>
+            <b>These roads are yours.</b> Click a junction to change it, or choose Road and draw somewhere new.
+          </p>
+          <div>
+            <button className="button main" onClick={seen}>
+              Got it
+            </button>
+            <button className="button" onClick={() => { seen(); setOpen("help"); }}>
+              How to play
+            </button>
+          </div>
+        </div>
+      )}
+      <Toolbar />
+      <div className="toast" role="status" data-on={!!(game.message || game.unsaved)}>
+        {game.message || (game.unsaved ? "Your browser is not saving this map. Copy a link to keep it." : "")}
+      </div>
+      {open === "maps" && <Maps onClose={() => setOpen(null)} />}
+      {open === "help" && <Help onClose={() => setOpen(null)} />}
+      <Result />
+    </main>
+  );
 }

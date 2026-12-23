@@ -1,68 +1,57 @@
 # Traffic Simulator
 
-A microscopic traffic simulator for studying junctions, motorway merges, and
-roundabouts. Top-down 2D, web-based, built for **realistic analysis** — flow,
-density, and delay metrics — not just a toy.
+Draw your own roads and see if the traffic can cope. Live at <https://traffic.rh-development.co.uk>.
 
-> **Status: M5.** A prebuilt junction library — **priority merge**, **signalised
-> cross**, **roundabout**, and the **multi-lane ring** — on one segment-graph
-> simulation, now with **live analysis**: a speed/throughput time-series chart
-> (uPlot), queue & travel-time metrics, JSON save/load, and a pin-to-compare
-> table for benchmarking junction types head-to-head.
+- Draw streets, avenues, dual carriageways, motorways, slip roads and bridges, straight or curved.
+- Cross two roads and you get a junction. Make it give way, traffic lights or a roundabout.
+- Traffic comes in from every loose road end. Set how much, and where it goes.
+- Click any car to follow it, or make it break down.
+- The rush hour test turns the traffic up until the roads cannot cope, and keeps your best score.
+- Maps save in the browser, and share as a link.
 
-## Stack
-
-- **Vite + TypeScript (strict)** — tooling
-- **Pixi.js (WebGL)** — top-down rendering, built to scale to thousands of vehicles
-- **React + Zustand** — control panel and live metrics
-- **Vitest** — model-correctness tests
-
-## Architecture
-
-Three strictly one-directional layers:
-
-```
-React UI  (sliders, metrics)      src/ui/      reads state, sends commands
-   │
-Sim Core  (pure TS, no DOM)       src/sim/     network, IDM/MOBIL, gap acceptance
-   │
-Renderer  (Pixi, read-only)       src/render/  draws sim state, interpolates
-```
-
-`src/app/Engine.ts` owns the render loop and glues the layers together.
-
-### Key invariants
-
-- **The sim core has zero rendering/DOM imports.** It is deterministic and
-  unit-tested, and is written in a predictable Structure-of-Arrays style with
-  scalar float math for good performance.
-- **Fixed timestep** (`SIM_DT = 1/60`). The simulation only ever advances in
-  steps of this size; playback speed changes *how many* ticks run per frame,
-  never the step size. Same config → identical run, every time.
-- **The renderer interpolates** between the last two ticks, so motion is smooth
-  even at a low tick rate.
+Traffic drives on the left.
 
 ## Develop
 
 ```bash
 npm install
 npm run dev        # http://localhost:5173
-npm test           # run model tests
-npm run typecheck  # strict type check
+npm test
+npm run typecheck
+npm run build
 ```
 
-## Models
+It is React and TypeScript, built with Vite, and drawn on a plain canvas. There is no server.
 
-- **Car-following:** IDM (Intelligent Driver Model) — `src/sim/idm.ts`
-- **Lane-changing:** MOBIL — `src/sim/mobil.ts`
+## How it fits together
 
-## Roadmap
+| Folder | What it does |
+|--------|--------------|
+| `src/model/` | The map as drawn (`MapDoc`), editing it, starter maps, saving and sharing |
+| `src/net/` | Turns the map into lanes, turns, roundabouts and lights |
+| `src/sim/` | Drives the cars |
+| `src/render/` | Draws the picture |
+| `src/app/` | The game: tools, undo, camera, mouse, touch and keys |
+| `src/ui/` | The toolbars and panels |
 
-| Milestone | Scope |
-|-----------|-------|
-| **M1 ✅** | Ring road, IDM, SoA core, fixed timestep, interpolated render |
-| **M2 ✅** | Multi-lane ring, MOBIL lane changes, per-lane neighbour buckets, instanced ParticleContainer |
-| **M3 ✅** | Network core (segment graph, routing, sources/sinks), priority-merge gap acceptance, arbitrary-geometry renderer |
-| **M4 ✅** | Junction library (merge · signalised cross · roundabout · ring), fixed-time signals, JSON save/load |
-| **M5 ✅** | Live speed/throughput chart (uPlot), queue & travel-time metrics, pin-to-compare scenario table |
-| M6 | Optional: freeform road editor |
+Each layer only uses the ones above it. `model`, `net` and `sim` never touch the browser page, apart from
+`model/storage.ts`, so they run in tests.
+
+## How the traffic works
+
+- **Following:** each car keeps a safe gap to the one in front (the Intelligent Driver Model).
+- **Junctions:** a car claims its turn before crossing, and cannot claim one that is in someone else's way. Giving way,
+  lights and roundabouts only decide who may claim first, so cars do not drive through each other.
+- **Merging:** a car joins if those behind have room to ease off. The longer it waits, the smaller the gap it takes, and
+  some drivers let people in.
+- **Routes:** every few seconds the quickest way to each road end is worked out again from how the traffic is moving.
+- **Repeatable:** the same map and seed always give the same traffic.
+
+## Tests
+
+`npm test` runs ten minutes of traffic on every starter map and checks that cars do not overlap or lock up. It also draws
+random maps, edits them while cars are driving, and checks nothing breaks. To try many more:
+
+```bash
+VITE_RUNS=500 npx vitest run src/sim/anything.test.ts
+```
