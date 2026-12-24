@@ -33,6 +33,13 @@ If `winnable.test.ts` fails afterwards, first ask whether the driving got worse.
 - Boom Town changes the map itself when a week ends, so `Game` clears undo then. Its money is worked out from the price of
   the map before and after a change: call `settleUp` after every change that is allowed.
 - If you change what places earn or how patient they are, play it. A lazy player should last about ten weeks.
+- The town of the day has to stay the same for everybody: no goals, town types or head starts there, and nothing random
+  that depends on what the player builds.
+- A bus or tram is a car with a `run`. It follows `run.way` instead of the routes everybody else uses, so ask `onward()`
+  for the next road. Extra random numbers may only be used when a map has lines, or every challenge score moves.
+- A new reason for cars to wait needs a `Cause` in `why.ts`, with what to say and what to try.
+- `server/scores.mjs` runs as it is on the server's Node 22, so no packages and no TypeScript in there. Store nothing
+  about a player but the name they typed and the hash.
 - Sounds are made in `src/app/sound.ts`, with no audio files. They must stay quiet and start only after a click.
 
 ## Working here

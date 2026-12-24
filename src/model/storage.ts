@@ -1,5 +1,5 @@
 /** Saving, loading and sharing maps. Anything read back is checked before it is used. */
-import { MARKS, ROAD_TYPES, type Mark, type MapDoc, type NodeDoc, type River, type RoadDoc } from "./types";
+import { MARKS, MOST_LINES, MOST_STOPS, ROAD_TYPES, type LineDoc, type Mark, type MapDoc, type NodeDoc, type River, type RoadDoc } from "./types";
 
 const num = (v: unknown, min: number, max: number): number | undefined =>
   typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : undefined;
@@ -65,7 +65,7 @@ export function readMap(data: unknown): MapDoc | null {
     if (cx !== undefined && cy !== undefined) r.c = { x: cx, y: cy };
     if (raw.bridge === true) r.bridge = true;
     if (raw.closed === true) r.closed = true;
-    const mph = num(raw.mph, 10, 70);
+    const mph = num(raw.mph, 10, 80);
     if (mph !== undefined) r.mph = mph;
     roads.push(r);
   }
@@ -77,11 +77,22 @@ export function readMap(data: unknown): MapDoc | null {
     if (pts.some((p) => p.x === undefined || p.y === undefined)) return null;
     rivers.push({ pts: pts as River["pts"], width });
   }
-  return { v: 2, ...(rivers.length && { rivers }), name: typeof d.name === "string" && d.name.trim() ? d.name.slice(0, 60) : "My map", next: top + 1, nodes, roads };
+  const lines: LineDoc[] = [];
+  for (const raw of Array.isArray(d.lines) ? (d.lines.slice(0, MOST_LINES) as Record<string, unknown>[]) : []) {
+    const id = num(raw?.id, 0, 1e9);
+    const every = num(raw?.every, 20, 300);
+    if (id === undefined || every === undefined || (raw.kind !== "bus" && raw.kind !== "tram") || !Array.isArray(raw.stops) || raw.stops.length < 2 || raw.stops.length > MOST_STOPS || lines.some((l) => l.id === id)) continue;
+    const stops = (raw.stops as Record<string, unknown>[]).map((s) => ({ x: num(s?.x, -FAR, FAR), y: num(s?.y, -FAR, FAR), ...(Number.isInteger(s?.at) && { at: s.at as number }) }));
+    if (stops.some((s) => s.x === undefined || s.y === undefined)) continue;
+    top = Math.max(top, id);
+    lines.push({ id, kind: raw.kind, every, stops: stops as LineDoc["stops"], ...(typeof raw.name === "string" && raw.name && { name: raw.name.slice(0, 30) }) });
+  }
+  return { v: 2, ...(rivers.length && { rivers }), ...(lines.length && { lines }), name: typeof d.name === "string" && d.name.trim() ? d.name.slice(0, 60) : "My map", next: top + 1, nodes, roads };
 }
 
 const CURRENT = "traffic.map";
 const SAVES = "traffic.saves";
+const MOST = 50;
 
 function read(key: string): unknown {
   try {
@@ -104,12 +115,29 @@ function write(key: string, value: unknown): boolean {
 export const loadCurrent = (): MapDoc | null => readMap(read(CURRENT));
 export const saveCurrent = (m: MapDoc): boolean => write(CURRENT, m);
 
+/** Whether the player has changed their map since opening it, or null if that was never noted. */
+export const touched = (): boolean | null => {
+  const t = read("traffic.touched");
+  return typeof t === "boolean" ? t : null;
+};
+export const setTouched = (on: boolean): boolean => write("traffic.touched", on);
+
 export function listSaves(): MapDoc[] {
   const all = read(SAVES);
   return Array.isArray(all) ? all.map(readMap).filter((m): m is MapDoc => !!m) : [];
 }
 /** Saves under the map's name, replacing one with the same name. */
-export const keep = (m: MapDoc): boolean => write(SAVES, [m, ...listSaves().filter((o) => o.name !== m.name)].slice(0, 50));
+export const keep = (m: MapDoc): boolean => write(SAVES, [m, ...listSaves().filter((o) => o.name !== m.name)].slice(0, MOST));
+/** Saves under a name of its own, replacing nothing. Returns the name, or nothing if there is no room. */
+export function keepBeside(m: MapDoc): string {
+  const all = listSaves();
+  const twin = all.find((o) => JSON.stringify({ ...o, next: 0 }) === JSON.stringify({ ...readMap(m)!, next: 0 }));
+  if (twin) return twin.name;
+  if (all.length >= MOST) return "";
+  let name = m.name;
+  for (let i = 2; all.some((o) => o.name === name); i++) name = `${m.name.slice(0, 54)} ${i}`;
+  return write(SAVES, [{ ...m, name }, ...all]) ? name : "";
+}
 export const forget = (name: string): boolean => write(SAVES, listSaves().filter((o) => o.name !== name));
 
 export const bestScore = (name: string): number => {
@@ -149,6 +177,13 @@ export const setRecord = (game: string, score: number): boolean => {
   write("traffic.records", { ...(read("traffic.records") as object | null), [game]: score });
   return true;
 };
+
+/** Points earned from goals in Boom Town. */
+export const townPoints = (): number => {
+  const n = read("traffic.town");
+  return typeof n === "number" && n >= 0 && Number.isInteger(n) ? n : 0;
+};
+export const addPoints = (n: number): boolean => write("traffic.town", townPoints() + n);
 
 export const badgesWon = (): string[] => {
   const all = read("traffic.badges");

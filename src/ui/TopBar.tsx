@@ -1,4 +1,4 @@
-import { CircleHelp, FolderOpen, Link2, Maximize, Redo2, Save, Thermometer, Gamepad2, Undo2 } from "lucide-react";
+import { CircleHelp, FolderOpen, Link2, Maximize, Redo2, Save, Thermometer, TrafficCone, Gamepad2, Undo2 } from "lucide-react";
 import { keep, toLink } from "../model/storage";
 import { Sky } from "./Sky";
 import { useGame } from "./useGame";
@@ -47,6 +47,9 @@ export function TopBar({ onMaps, onPlay, onHelp }: { onMaps: () => void; onPlay:
       <div className="card group">
         <button className="icon" aria-label="Show where traffic is slow" title="Show where traffic is slow (H)" aria-pressed={game.heat} onClick={() => game.set({ heat: !game.heat })}>
           <Thermometer size={18} />
+        </button>
+        <button className="icon" aria-label="Find the worst jam" title="Find the worst jam (J)" aria-pressed={game.blame?.car === -1} disabled={!!game.trial} onClick={() => (game.blame ? game.set({ blame: null }) : game.askWhy())}>
+          <TrafficCone size={18} />
         </button>
         <Sky />
         <button className="icon" aria-label="Show the whole map" title="Show the whole map (F)" onClick={() => game.fit()}>

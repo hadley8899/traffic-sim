@@ -1,6 +1,6 @@
 /** What a change to the roads costs, in thousands of pounds. */
 import { roadPath } from "./edit";
-import { ROAD_TYPES, type MapDoc, type RoadTypeId } from "./types";
+import { ROAD_TYPES, type LineDoc, type MapDoc, type RoadTypeId } from "./types";
 
 export const LIGHTS = 40;
 export const ROUNDABOUT = 80;
@@ -48,6 +48,13 @@ export interface Prices {
   road: number;
   bridge: number;
   junction: number;
+  line: number;
+}
+
+/** What a line costs: stops and vehicles, and for a tram the rails as well. */
+export function lineCost(l: LineDoc): number {
+  const far = l.stops.reduce((sum, s, i) => sum + (i ? Math.hypot(s.x - l.stops[i - 1].x, s.y - l.stops[i - 1].y) : 0), 0);
+  return Math.round((l.kind === "tram" ? 120 + far * 0.6 + 5400 / l.every : 40 + 3600 / l.every) + l.stops.length * 10);
 }
 
 /** What every road on the map would cost today. Railways are not the player's. */
@@ -55,6 +62,7 @@ export function price(m: MapDoc, at: Prices): number {
   const t = tally(m);
   let sum = t.high * at.road * at.bridge + (t.signals * LIGHTS + t.roundabout * ROUNDABOUT) * at.junction + t.crossing * CROSSING;
   for (const [type, metres] of Object.entries(t.metres) as [RoadTypeId, number][]) if (type !== "rail") sum += metres * ROAD_TYPES[type].cost * at.road;
+  for (const l of m.lines ?? []) sum += lineCost(l) * at.line;
   return sum;
 }
 

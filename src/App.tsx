@@ -63,7 +63,7 @@ function Table() {
           <p>Click to start your first road, then click where it should end.</p>
         </div>
       )}
-      {tip && !empty && !game.chosen && !game.rules && !game.boom && !game.ride && game.tool === "select" && (
+      {tip && !empty && !game.chosen && !game.blame && !game.rules && !game.boom && !game.ride && game.tool === "select" && (
         <div className="card tip">
           <p>
             <b>These roads are yours.</b> Click a junction to change it, choose Road to draw somewhere new, or press Play for Boom Town, a taxi to drive and more.

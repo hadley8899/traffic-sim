@@ -216,7 +216,8 @@ export function buildNetwork(map: MapDoc): Network {
     } else if (arms.length > 1) {
       setTrims(arms);
       if (j.rail) for (const a of arms) a.trim = Math.max(a.trim, 7);
-      if (arms.length === 2 && node.crossing) {
+      // Trains and people cannot both decide when a road is shut, and the train wins.
+      if (arms.length === 2 && node.crossing && !j.rail) {
         for (const a of arms) a.trim = Math.max(a.trim, 3.6);
         j.walk = { stage: "open", timer: 8, due: 1, width: Math.max(...arms.map((a) => a.half)) * 2 + 2, people: [] };
       }
@@ -321,10 +322,10 @@ export function buildNetwork(map: MapDoc): Network {
   return net;
 }
 
-/** Joins pieces of railway into runs, going as straight as possible where lines meet. */
 /** Metres of railway on the ground between a level crossing and a bridge. */
 const RAMP = 22;
 
+/** Joins pieces of railway into runs, going as straight as possible where lines meet. */
 function layTracks(net: Network, nodes: Map<number, NodeDoc>): Track[] {
   const left = new Set(net.rails);
   const at = (id: number) => [...left].filter((r) => r.road.a === id || r.road.b === id);

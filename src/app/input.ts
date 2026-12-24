@@ -57,7 +57,7 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
       game.placeAt(w, touch);
       drew = true;
     }
-    press = { id: e.pointerId, at: p, last: p, moved: false, pan: pan || (game.tool === "select" && !hold) || game.tool === "bulldoze" || ((game.tool === "stamp" || game.tool === "chaos") && !touch), touch, hold, drew };
+    press = { id: e.pointerId, at: p, last: p, moved: false, pan: pan || (game.tool === "select" && !hold) || game.tool === "bulldoze" || game.tool === "line" || ((game.tool === "stamp" || game.tool === "chaos") && !touch), touch, hold, drew };
     cursor();
   };
 
@@ -108,7 +108,7 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
         if (!game.bend) game.cancelDraft();
       }
     } else if (e.button === 2) {
-      if (game.start) game.cancelDraft();
+      if (game.start || game.stops.length) game.cancelDraft();
       else if (game.tool !== "select") game.setTool("select");
     } else if (e.button === 0 && !space) {
       if (game.tool === "road") {
@@ -117,6 +117,11 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
         if (game.trial || game.ride) return;
         if (game.tool === "stamp") {
           game.stampAt(w);
+          if (was.touch) game.hoverAt(null);
+          return;
+        }
+        if (game.tool === "line") {
+          game.addStop(w, was.touch);
           if (was.touch) game.hoverAt(null);
           return;
         }
@@ -191,7 +196,7 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
         if (!e.repeat) space = true;
         break;
       case "escape":
-        if (game.start) game.cancelDraft();
+        if (game.start || game.stops.length) game.cancelDraft();
         else if (game.tool !== "select") game.setTool("select");
         else game.choose(null);
         break;
@@ -217,6 +222,9 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
       case "r":
         game.setTool("road");
         break;
+      case "l":
+        if (!game.rules) game.setTool("line");
+        break;
       case "b":
         game.setTool("bulldoze");
         break;
@@ -234,6 +242,10 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
       case "2":
       case "3":
         game.set({ paused: false, speed: [1, 2, 4][Number(key) - 1] });
+        break;
+      case "j":
+        if (game.blame) game.set({ blame: null });
+        else if (!game.trial) game.askWhy();
         break;
       case "h":
         game.set({ heat: !game.heat });
@@ -270,6 +282,12 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
   const spaceDrag = () => {
     if (space && press) dragged = true;
   };
+  // The key comes up in another window, so nobody would ever hear of it.
+  const away = () => {
+    game.pedal(0);
+    space = false;
+    dragged = false;
+  };
   const menu = (e: Event) => e.preventDefault();
 
   canvas.addEventListener("pointerdown", down);
@@ -282,6 +300,7 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
   canvas.addEventListener("contextmenu", menu);
   window.addEventListener("keydown", keydown);
   window.addEventListener("keyup", keyup);
+  window.addEventListener("blur", away);
   cursor();
   return () => {
     canvas.removeEventListener("pointerdown", down);
@@ -294,5 +313,6 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
     canvas.removeEventListener("contextmenu", menu);
     window.removeEventListener("keydown", keydown);
     window.removeEventListener("keyup", keyup);
+    window.removeEventListener("blur", away);
   };
 }

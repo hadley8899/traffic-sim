@@ -111,7 +111,8 @@ export class Mischief {
     if (!a.half) {
       a.half = 7;
       this.heard.push("impact");
-      for (const c of sim.cars) {
+      // A copy, because lifting a car takes it out of the list.
+      for (const c of [...sim.cars]) {
         const d = c.seg.bridge ? 99 : dist(sim.poseOf(c, c.spec.length / 2), a);
         if (d < 7) this.lift(a, c, sim);
         else if (d < 26) c.broken = sim.time + 4;
@@ -147,7 +148,7 @@ export class Mischief {
     // It has a taste for traffic.
     let best: Vehicle | null = null;
     let near = 150;
-    for (const c of sim.cars) {
+    for (const c of [...sim.cars]) {
       const d = dist(sim.poseOf(c, 0), a);
       if (d < near && d > 12) {
         near = d;
@@ -166,7 +167,7 @@ export class Mischief {
   private stomp(a: Act, sim: Simulation, dt: number): void {
     a.x += Math.cos(a.h) * 9 * dt;
     a.y += Math.sin(a.h) * 9 * dt;
-    for (const c of sim.cars) {
+    for (const c of [...sim.cars]) {
       if (c === sim.wheel?.car) continue;
       const d = dist(sim.poseOf(c, c.spec.length / 2), a);
       if (d < 7 && !c.seg.bridge) this.lift(a, c, sim);

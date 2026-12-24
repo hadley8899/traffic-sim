@@ -1,15 +1,84 @@
-import { Bus, CalendarOff, Coffee, Coins, Cable, GraduationCap, HandCoins, Landmark, LogOut, PaintRoller, TrafficCone, TriangleAlert } from "lucide-react";
-import type { ReactNode } from "react";
+import { Bus, CalendarOff, CircleCheck, Circle, Clock, Lock, PiggyBank, Snowflake, Store, TrainFront, Handshake, Waves, Coffee, Coins, Cable, GraduationCap, HandCoins, Landmark, LogOut, PaintRoller, TrafficCone, TriangleAlert } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { pounds } from "../model/cost";
-import { record } from "../model/storage";
+import { record, townPoints } from "../model/storage";
+import { STARTS, TOWNS, upNext, type HeadStart, type TownKind, type Unlock } from "../model/town";
 import { PERKS, WEEK } from "../sim/boom";
 import { Dialog } from "./Dialogs";
+import { DailyResult } from "./Scores";
 import { useGame, useTicking } from "./useGame";
 
 const ICONS: Record<string, ReactNode> = {
   grant: <Landmark size={30} />, tarmac: <PaintRoller size={30} />, bridges: <Cable size={30} />, junctions: <TrafficCone size={30} />, buses: <Bus size={30} />,
   tolls: <HandCoins size={30} />, tea: <Coffee size={30} />, lessons: <GraduationCap size={30} />, holiday: <CalendarOff size={30} />,
 };
+
+const PICTURES: Record<TownKind | HeadStart, ReactNode> = {
+  market: <Store size={26} />, river: <Waves size={26} />, winter: <Snowflake size={26} />, commuter: <TrainFront size={26} />,
+  "": <Circle size={26} />, savings: <PiggyBank size={26} />, perk: <Handshake size={26} />, patience: <Clock size={26} />,
+};
+
+function Goals({ list }: { list: { text: string; done: boolean }[] }) {
+  if (!list.length) return null;
+  return (
+    <ul className="goals" aria-label="Goals">
+      {list.map((g) => (
+        <li key={g.text} data-done={g.done}>
+          {g.done ? <CircleCheck size={17} aria-label="Done" /> : <Circle size={17} aria-label="To do" />}
+          {g.text}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Options<T extends TownKind | HeadStart>({ label, list, points, value, onChange }: { label: string; list: Unlock<T>[]; points: number; value: T; onChange: (id: T) => void }) {
+  return (
+    <div className="unlocks" role="group" aria-label={label}>
+      {list.map((u) => {
+        const open = u.at <= points;
+        return (
+          <button key={u.id} aria-pressed={value === u.id} disabled={!open} onClick={() => onChange(u.id)}>
+            {open ? PICTURES[u.id] : <Lock size={26} aria-label="Locked" />}
+            <b>{u.name}</b>
+            <span>{u.about}</span>
+            {!open && <small>{u.at} points</small>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Choose a town and a head start. */
+export function BoomStart({ onClose, onStart }: { onClose: () => void; onStart: () => void }) {
+  const game = useGame();
+  const points = townPoints();
+  const [kind, setKind] = useState<TownKind>("market");
+  const [start, setStart] = useState<HeadStart>("");
+  const next = upNext(points);
+  return (
+    <Dialog title="Boom Town" onClose={onClose}>
+      <p>
+        Every town sets you three goals, worth up to six points. You have {points} {points === 1 ? "point" : "points"}
+        {next ? `, and “${next.name}” opens at ${next.at}.` : ", and everything is open."}
+      </p>
+      <h3>Town</h3>
+      <Options label="Town" list={TOWNS} points={points} value={kind} onChange={setKind} />
+      <h3>Head start</h3>
+      <Options label="Head start" list={STARTS} points={points} value={start} onChange={setStart} />
+      <button
+        className="button main"
+        onClick={() => {
+          game.startBoom(false, kind, start);
+          onStart();
+        }}
+      >
+        Start building
+      </button>
+    </Dialog>
+  );
+}
 
 /** The week, the money and who is unhappy. */
 export function BoomCard() {
@@ -45,6 +114,7 @@ export function BoomCard() {
           <dd>{game.sim.stats().flow}%</dd>
         </div>
       </dl>
+      <Goals list={game.goals(boom)} />
       {worried.length > 0 && (
         <ul className="worried" aria-label="Unhappy places">
           {worried.map((p) => (
@@ -82,6 +152,7 @@ export function PerkChoice() {
           <li key={n}>{n}</li>
         ))}
       </ul>
+      <Goals list={game.goals(boom)} />
       <h3>Pick one to help you along</h3>
       <div className="perks">
         {boom.offer.map((id) => {
@@ -105,6 +176,7 @@ export function BoomOver() {
   const o = game.boomOver;
   if (!o) return null;
   const home = () => game.goHome();
+  const next = upNext(townPoints());
   return (
     <Dialog title={o.record ? "Your best town yet!" : "The town has ground to a halt"} onClose={() => game.set({ boomOver: null })}>
       <p>{o.place} lost patience in week {o.week}. Before that, your roads got</p>
@@ -113,9 +185,12 @@ export function BoomOver() {
         <span>people where they wanted to go</span>
       </div>
       <p>{o.record ? (o.daily ? "Everybody gets the same town today, so see if a friend can beat it." : "That is a new record.") : `Your best is ${o.best}.`}</p>
+      {o.daily && <DailyResult over={o} />}
+      <Goals list={o.goals} />
+      {!o.daily && next && <p>You have {townPoints()} points. “{next.name}” opens at {next.at}.</p>}
       <div className="row">
-        <button className="button main" onClick={() => game.startBoom(!!o.daily)}>
-          {o.daily ? "Try today's town again" : "Build another"}
+        <button className={o.daily ? "button" : "button main"} onClick={() => game.startBoom(!!o.daily, game.boom?.kind, game.boom?.start)}>
+          {o.daily ? "Try again" : "Build another"}
         </button>
         <button className="button" onClick={() => game.set({ boomOver: null })}>
           Look round

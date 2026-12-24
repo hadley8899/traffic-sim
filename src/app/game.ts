@@ -1,13 +1,14 @@
 /** Holds everything together: the map, the traffic, the tools and the camera. No React in here. */
 import { BADGES } from "../model/badges";
 import { CHALLENGES, TRIAL, type Challenge } from "../model/challenges";
-import { BRIDGE, pounds } from "../model/cost";
+import { BRIDGE, lineCost, pounds } from "../model/cost";
 import { addRoad, flipRoad, inWater, moveNode, nodeOf, removeNode, removeRoad, resettle, roadOf, roadPath, roadsAt, settle, splitRoad, JOIN, MIN_ROAD } from "../model/edit";
 import { clamp, curvePts, dist, Path, wrap, type Pt } from "../model/geometry";
 import { PRESETS } from "../model/presets";
 import { looseEnds, placeStamp, spin, stampLines, STAMPS } from "../model/stamps";
-import { badgesWon, bestScore, endRun, loadCurrent, loadRun, loadWork, record, saveCurrent, saveRun, saveWork, setBestScore, setRecord, winBadge, winStars } from "../model/storage";
-import { ROAD_TYPES, type MapDoc, type NodeDoc, type RoadDoc, type RoadTypeId } from "../model/types";
+import { GOALS, has, opened, STARTS, TOWNS, type HeadStart, type TownKind } from "../model/town";
+import { addPoints, badgesWon, bestScore, endRun, keepBeside, loadCurrent, loadRun, loadWork, readMap, record, saveCurrent, saveRun, saveWork, setBestScore, setRecord, setTouched, touched, townPoints, winBadge, winStars } from "../model/storage";
+import { MOST_LINES, MOST_STOPS, ROAD_TYPES, type LineDoc, type LineKind, type MapDoc, type NodeDoc, type StopDoc, type RoadDoc, type RoadTypeId } from "../model/types";
 import { buildNetwork, type Network } from "../net/network";
 import { reachOf, Renderer, type Beacon, type Camera, type Draft, type Ghost, type Pick, type Popup } from "../render/renderer";
 import { carPose } from "../render/cars";
@@ -16,11 +17,13 @@ import { darkness } from "../sim/clock";
 import { nearestRoad, type Trouble } from "../sim/mischief";
 import { DT, Simulation, type Weather, type Wheel } from "../sim/simulation";
 import { Taxi, type Way } from "../sim/taxi";
+import { checkLine, type Line } from "../sim/transit";
 import type { Vehicle } from "../sim/vehicle";
+import { advice, jams, SLOW, why, type Culprit } from "../sim/why";
 import { Rules, type Trial } from "./play";
 import { Sound } from "./sound";
 
-export type Tool = "select" | "road" | "bulldoze" | "stamp" | "chaos";
+export type Tool = "select" | "road" | "bulldoze" | "stamp" | "chaos" | "line";
 
 /** The stamp that adds a pedestrian crossing instead of roads. */
 export const CROSSING = "crossing";
@@ -51,6 +54,27 @@ export interface Test {
   bad: number;
   since: number;
   before: number;
+}
+
+export interface Blame {
+  culprit: Culprit;
+  what: string;
+  tip: string;
+  /** Cars it is holding up. */
+  cars: number;
+  /** From the car that was asked about, along the queue. Empty when looking at the whole map. */
+  way: Pt[];
+  /** The car that was asked about, or -1 for the worst jam on the map. */
+  car: number;
+}
+
+const FULL = "There is no room to keep your own map. Delete one under Maps, then open the link again.";
+/** How to put things back if a change is refused. */
+interface Undo {
+  map: string;
+  /** A step was added to the undo list for it. */
+  added: boolean;
+  future: string[];
 }
 
 const HISTORY = 120;
@@ -91,7 +115,7 @@ export class Game {
 
   // Boom Town
   boom: Boom | null = null;
-  boomOver: { place: string; week: number; trips: number; best: number; record: boolean; daily: string } | null = null;
+  boomOver: { place: string; week: number; trips: number; best: number; record: boolean; daily: string; moods: number[]; goals: { text: string; done: boolean }[] } | null = null;
   private nextSave = 0;
   private dragging = false;
   /** Where the camera is heading by itself. */
@@ -112,6 +136,15 @@ export class Game {
   popups: Popup[] = [];
   /** When the confetti went up. */
   private party = -1e9;
+
+  /** What is holding things up, while the player is looking at it. It is looked up again as the traffic changes. */
+  blame: Blame | null = null;
+  private nextBlame = 0;
+
+  // Buses and trams
+  lineKind: LineKind = "bus";
+  /** Stops of the line being drawn. */
+  stops: StopDoc[] = [];
 
   // Ready-made junctions
   stamp = STAMPS[0].id;
@@ -148,8 +181,32 @@ export class Game {
   unsaved = false;
 
   constructor(shared: MapDoc | null = null) {
-    this.map = shared ?? loadCurrent() ?? PRESETS[0].make();
+    const mine = loadCurrent();
+    const kept = shared && mine ? this.putAside(mine) : "";
+    // With nowhere to put the player's own map, it stays where it is.
+    this.map = (shared && kept !== null ? shared : mine) ?? PRESETS[0].make();
+    if (shared && kept !== null) setTouched(false);
     this.sim = this.warm(this.map);
+    if (kept) this.say(`Your own map is safe. Find “${kept}” under Maps.`);
+    else if (kept === null) this.say(FULL);
+  }
+
+  /** Keeps the player's map under Maps if they have worked on it. Returns its name, "" if there was no need, or null if there is no room. */
+  private putAside(m: MapDoc): string | null {
+    const plain = (o: MapDoc) => JSON.stringify(readMap(o));
+    if (!m.roads.length || !(touched() ?? !PRESETS.some((p) => plain(p.make()) === plain(m)))) return "";
+    return keepBeside(m) || null;
+  }
+
+  /** Opens somebody else's map, or another of the player's own, without losing the one they have. */
+  swapFor(map: MapDoc, must = false): void {
+    this.flush();
+    const mine = loadCurrent();
+    const kept = mine ? this.putAside(mine) : "";
+    if (kept === null && must) return this.say(FULL);
+    this.open(map);
+    setTouched(false);
+    if (kept) this.say(`Your last map is safe. Find “${kept}” under Maps.`);
   }
 
   // --- Listening ----------------------------------------------------------
@@ -185,6 +242,14 @@ export class Game {
     this.fit();
     const watch = new ResizeObserver(() => this.renderer?.resize());
     watch.observe(canvas);
+    // Drawing stops while the page is hidden, so save and go quiet first.
+    const hide = () => {
+      if (document.hidden) this.flush();
+      this.sound.sleep(document.hidden);
+    };
+    const go = () => this.flush();
+    document.addEventListener("visibilitychange", hide);
+    window.addEventListener("pagehide", go);
     const loop = (now: number) => {
       this.frame = requestAnimationFrame(loop);
       this.tick(now);
@@ -193,6 +258,8 @@ export class Game {
     return () => {
       cancelAnimationFrame(this.frame);
       watch.disconnect();
+      document.removeEventListener("visibilitychange", hide);
+      window.removeEventListener("pagehide", go);
       this.renderer = null;
     };
   }
@@ -205,6 +272,7 @@ export class Game {
     else if (!this.paused) {
       this.owed += this.waiting ? 0 : passed * (this.ride ? 1 : this.speed);
       const began = performance.now();
+      const from = this.sim.time;
       while (this.owed >= DT) {
         this.sim.step();
         this.owed -= DT;
@@ -213,7 +281,7 @@ export class Game {
         // On a slow machine, run slower instead of freezing.
         if (performance.now() - began > 24) this.owed = 0;
       }
-      this.runTest(passed * this.speed);
+      this.runTest(this.sim.time - from);
     }
     this.listen(now);
     this.noteFlow();
@@ -241,6 +309,10 @@ export class Game {
         this.glide = null;
       }
     }
+    if (this.blame && now > this.nextBlame) {
+      this.nextBlame = now + 1000;
+      this.findBlame(this.blame.car, true);
+    }
     if (this.taxi && now > this.nextRoute) {
       this.nextRoute = now + 200;
       this.route = this.taxi.way();
@@ -248,10 +320,10 @@ export class Game {
     this.popups = this.popups.filter((p) => now - p.since < 1600);
     this.renderer?.draw(this.sim, this.cam, {
       popups: this.popups, beacons: this.beacons, party: now - this.party, fare: this.taxi?.fare ?? null, way: this.taxi ? (this.route?.links ?? []) : null,
-      low: this.tool !== "select" && this.tool !== "chaos", aim: this.aim,
+      low: this.tool !== "select" && this.tool !== "chaos", newLine: this.newLine, lines: this.tool === "line", aim: this.aim,
       chosen: this.chosen, hover: this.hover, removing: this.tool === "bulldoze", drawing: this.tool === "road",
       draft: this.draft, snap: this.tool === "road" ? this.snap : null, handle: this.handle,
-      heat: this.heat, dark: this.dark, since: this.since, labels: !this.ride, ghost: this.ghost, arm: this.arm, driving: this.ride?.wheel.car.id ?? -1,
+      heat: this.heat, dark: this.dark, since: this.since, labels: !this.ride, ghost: this.ghost, arm: this.arm, blame: this.blameMark, driving: this.ride?.wheel.car.id ?? -1,
     }, now);
   }
 
@@ -286,7 +358,8 @@ export class Game {
   private warm(map: MapDoc): Simulation {
     this.history = [];
     this.nextMoment = 0;
-    const sim = this.dress(new Simulation(buildNetwork(map), (Math.random() * 1e9) | 0));
+    const { daily = "" } = this.boom ?? {};
+    const sim = this.dress(new Simulation(buildNetwork(map), daily ? seedOf(daily) : (Math.random() * 1e9) | 0, !!daily));
     const until = performance.now() + (this.boom && this.boom.time < 1 ? 0 : 700);
     for (let i = 0; i < WARM_UP / DT && performance.now() < until; i++) sim.step();
     sim.happened.length = 0;
@@ -305,9 +378,9 @@ export class Game {
   /** Makes a change that can be undone. Changes with the same key close together count as one. */
   edit(fn: (m: MapDoc) => void, key = "", roads = true): void {
     if (this.trial) return;
-    this.remember(key);
+    const undo = this.remember(key);
     fn(this.map);
-    if (this.refused()) return;
+    if (this.refused(undo)) return;
     if (roads) {
       this.rebuild();
       this.edited = true;
@@ -318,16 +391,19 @@ export class Game {
   }
 
   /** Puts back a change that the challenge does not allow. */
-  private refused(): boolean {
+  private refused(undo: Undo): boolean {
     const { boom } = this;
-    const why = boom ? boom.broken(this.map, (JSON.parse(this.past[this.past.length - 1]) as MapDoc).nodes) : this.rules?.broken(this.map);
+    const before = JSON.parse(undo.map) as MapDoc;
+    const why = boom ? boom.broken(this.map, before.nodes) : this.rules?.broken(this.map);
     if (!why) {
       this.rules?.tidy(this.map);
       boom?.tidy(this.map);
       boom?.settleUp(this.map);
       return false;
     }
-    this.map = JSON.parse(this.past.pop()!) as MapDoc;
+    this.map = before;
+    if (undo.added) this.past.pop();
+    this.future = undo.future;
     boom?.settleUp(this.map);
     this.lastEdit.key = "";
     this.rebuild();
@@ -337,14 +413,16 @@ export class Game {
     return true;
   }
 
-  private remember(key: string): void {
+  private remember(key: string): Undo {
     const now = performance.now();
     const again = key !== "" && key === this.lastEdit.key && now - this.lastEdit.at < 1200;
     this.lastEdit = { key, at: now };
-    if (again) return;
-    this.past.push(JSON.stringify(this.map));
+    const undo: Undo = { map: JSON.stringify(this.map), added: !again, future: this.future };
+    if (again) return undo;
+    this.past.push(undo.map);
     if (this.past.length > HISTORY) this.past.shift();
     this.future = [];
+    return undo;
   }
 
   get canUndo(): boolean {
@@ -383,6 +461,7 @@ export class Game {
   }
 
   private store(): void {
+    if (this.edited && !this.boom && !this.rules) setTouched(true);
     clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => {
       const failed = !this.save();
@@ -397,7 +476,7 @@ export class Game {
   }
 
   private checkChosen(): void {
-    const has = (p: Pick) => !p || p.kind === "car" || (p.kind === "road" ? this.map.roads : this.map.nodes).some((o) => o.id === p.id);
+    const has = (p: Pick) => !p || p.kind === "car" || (p.kind === "road" ? this.map.roads : p.kind === "line" ? (this.map.lines ?? []) : this.map.nodes).some((o) => o.id === p.id);
     if (!has(this.chosen)) this.chosen = null;
     this.hover = null;
   }
@@ -415,6 +494,7 @@ export class Game {
     this.boom = boom;
     this.boomOver = null;
     this.popups = [];
+    this.blame = null;
     this.arm = null;
     if (this.tool === "chaos") this.tool = "select";
     this.rules = challenge ? new Rules(challenge) : null;
@@ -430,6 +510,7 @@ export class Game {
     this.result = null;
     this.cancelDraft();
     if (boom && this.roadType === "rail") this.roadType = "street";
+    this.stops = [];
     this.tool = map.roads.length ? "select" : "road";
     this.fit();
     this.store();
@@ -645,9 +726,10 @@ export class Game {
   // --- Boom Town ----------------------------------------------------------
 
   /** Starts a new town, or today's, which is the same for everybody. */
-  startBoom(daily = false): void {
+  startBoom(daily = false, kind: TownKind = "market", start: HeadStart = ""): void {
     const day = daily ? today() : "";
-    const boom = new Boom(daily ? seedOf(day) : (Math.random() * 1e9) | 0, day);
+    const points = townPoints();
+    const boom = new Boom(daily ? seedOf(day) : (Math.random() * 1e9) | 0, day, has(TOWNS, kind, points) ? kind : "market", has(STARTS, start, points) ? start : "");
     this.open(boom.begin(), null, boom);
     this.setTool("road");
     this.roadType = "street";
@@ -680,12 +762,13 @@ export class Game {
   /** Returns true if time should stop for now. */
   private runBoom(boom: Boom): boolean {
     const grown = boom.step(this.sim, this.map);
+    if (boom.met.length) this.goalsMet(boom);
     if (boom.over) {
       this.stopRide();
       this.rideOver = null;
       endRun();
       const beat = setRecord(boom.daily ? `boom ${boom.daily}` : "boom", boom.trips);
-      this.boomOver = { place: boom.over, week: boom.week, trips: boom.trips, best: record(boom.daily ? `boom ${boom.daily}` : "boom"), record: beat, daily: boom.daily };
+      this.boomOver = { place: boom.over, week: boom.week, trips: boom.trips, best: record(boom.daily ? `boom ${boom.daily}` : "boom"), record: beat, daily: boom.daily, moods: boom.diary, goals: this.goals(boom) };
       if (beat) this.celebrate();
       this.sound.wrong();
       this.chosen = null;
@@ -703,6 +786,25 @@ export class Game {
     for (const n of [5, 10, 15]) if (boom.week >= n) this.award(`boom${n}`);
     this.changed();
     return true;
+  }
+
+  goals(boom: Boom): { text: string; done: boolean }[] {
+    return boom.goals.map((id) => ({ text: GOALS.find((g) => g.id === id)!.text, done: boom.done.includes(id) }));
+  }
+
+  private goalsMet(boom: Boom): void {
+    const before = townPoints();
+    const more = boom.met.reduce((n, g) => n + g.worth, 0);
+    addPoints(more);
+    const open = opened(before, before + more);
+    const [first] = boom.met;
+    boom.met = [];
+    // Kept at once, so that closing the page now cannot earn it twice.
+    this.flush();
+    this.celebrate();
+    this.sound.star(2);
+    if (boom.done.length === 3) this.award("goals");
+    this.say(`Goal met: ${first.text}. ${open.length ? `You have unlocked ${open.join(" and ")}.` : `${more} ${more === 1 ? "point" : "points"} for your next town.`}`);
   }
 
   /** Takes a perk, and shows what is new. */
@@ -954,11 +1056,138 @@ export class Game {
   remove(p: Pick): void {
     if (!p || p.kind === "car") return;
     this.sound.remove();
+    if (p.kind === "line") return this.edit((m) => void (m.lines = m.lines?.filter((l) => l.id !== p.id)));
     this.edit((m) => (p.kind === "road" ? removeRoad(m, p.id) : removeNode(m, p.id)));
   }
   clearCars(): void {
     this.sim.reset();
     this.changed();
+  }
+
+  // --- Buses and trams -----------------------------------------------------
+
+  /** Where a click with the line tool lands: a road end, or a stop at the side of a road. */
+  private stopAt(p: Pt, touch = false): { stop: StopDoc; ok: boolean; note: string } {
+    const reach = (touch ? 30 : 20) / this.cam.zoom;
+    const end = this.net.gates
+      .map((g) => ({ g, d: dist(g.node, p) }))
+      .filter((o) => o.d < Math.max(14, 42 / this.cam.zoom))
+      .sort((a, b) => a.d - b.d)[0];
+    if (end) {
+      const { id, x, y } = end.g.node;
+      const stop = { x, y, at: id };
+      if (!this.stops.length) return { stop, ok: true, note: "Start here" };
+      if (this.stops[0].at === id) return { stop, ok: false, note: "Finish at a different road end" };
+      return { stop, ok: true, note: `Finish here${this.boom ? ` · ${pounds(this.linePrice([...this.stops, stop]))}` : ""}` };
+    }
+    if (!this.stops.length) return { stop: { ...p }, ok: false, note: "Start at a road end" };
+    let near: { x: number; y: number; d: number } | null = null;
+    for (const r of this.net.roads) {
+      if (r.road.bridge || r.type.mph >= 50) continue;
+      const q = r.full.nearest(p);
+      if (q.d < r.half + reach && (!near || q.d < near.d)) near = q;
+    }
+    if (!near) return { stop: { ...p }, ok: false, note: "Stops go on streets and avenues" };
+    if (this.stops.length >= MOST_STOPS - 1) return { stop: { ...near }, ok: false, note: "That is as many stops as it can have" };
+    if (this.stops.some((s) => dist(s, near) < 25)) return { stop: { x: near.x, y: near.y }, ok: false, note: "Too close to the last stop" };
+    return { stop: { x: near.x, y: near.y }, ok: true, note: "Stop here" };
+  }
+
+  private linePrice(stops: StopDoc[]): number {
+    return Math.round(lineCost({ id: 0, kind: this.lineKind, every: 60, stops }) * (this.boom?.prices.line ?? 1));
+  }
+
+  private get newLine() {
+    if (this.tool !== "line" || (this.chosen && !this.stops.length)) return null;
+    const at = this.pointer && this.stopAt(this.pointer);
+    return { stops: this.stops, to: at ? at.stop : null, ok: !!at?.ok, note: at?.note ?? "", tram: this.lineKind === "tram" };
+  }
+
+  /** A click with the line tool. */
+  addStop(p: Pt, touch = false): void {
+    if ((this.map.lines?.length ?? 0) >= MOST_LINES) return this.say(`${MOST_LINES} lines is the most there can be. Remove one first.`);
+    const { stop, ok, note } = this.stopAt(p, touch);
+    if (!ok) {
+      this.sound.wrong();
+      return this.say(`${note}.`);
+    }
+    this.chosen = null;
+    if (!this.stops.length || stop.at === undefined) {
+      this.stops = [...this.stops, stop];
+      this.sound.place();
+      return this.changed();
+    }
+    const stops = [...this.stops, stop];
+    const wrong = checkLine(this.net, stops);
+    if (wrong) {
+      this.sound.wrong();
+      return this.say(wrong);
+    }
+    const line: LineDoc = { id: this.map.next, kind: this.lineKind, every: 60, stops };
+    this.stops = [];
+    this.edit((m) => {
+      m.next++;
+      (m.lines ??= []).push(line);
+    });
+    if (!this.map.lines?.some((l) => l.id === line.id)) return;
+    this.sound.place();
+    this.chosen = { kind: "line", id: line.id };
+    if (line.kind === "tram") this.award("tram");
+    this.changed();
+  }
+
+  setLine(id: number, change: Partial<LineDoc>, key: string): void {
+    this.edit((m) => Object.assign(m.lines!.find((l) => l.id === id)!, change), `${key}${id}`, key !== "line name");
+  }
+
+  /** A line as it is running, with the people waiting for it. */
+  lineOf(id: number): Line | null {
+    return this.sim.transit.lines.find((l) => l.doc.id === id) ?? null;
+  }
+
+  // --- Why is it stuck? -----------------------------------------------------
+
+  /** Points out what holds up this car, or the worst jam on the map. */
+  askWhy(car = -1): void {
+    this.setTool("select");
+    this.chosen = null;
+    this.follow = false;
+    if (!this.findBlame(car)) return this.say(car < 0 ? "Nothing is badly stuck just now." : "It is only slow going. Nothing is in the way.");
+    const { at } = this.blame!.culprit;
+    this.glide = { x: at.x, y: at.y + (this.renderer && this.renderer.width < 760 ? 120 / this.cam.zoom : 0), zoom: clamp(this.cam.zoom, 1.6, 3.5) };
+    this.changed();
+  }
+
+  private findBlame(car: number, again = false): boolean {
+    const { sim } = this;
+    const all = jams(sim);
+    let culprit: Culprit | null = null;
+    let way: Pt[] = [];
+    if (car >= 0) {
+      const c = sim.cars.find((o) => o.id === car);
+      if (c && c.v < SLOW + 1.5) {
+        const found = why(sim, c);
+        if (found.culprit.cause !== "busy") culprit = found.culprit;
+        way = found.chain.map((u) => sim.poseOf(u, 0));
+      }
+    } else if (all.length && all[0].cars.length > 3) culprit = all[0];
+    if (!culprit) {
+      // It has sorted itself out. Leave the last answer up for a car that got going, and drop it for the whole map.
+      if (again && car >= 0 && this.blame) this.blame.way = [];
+      else if (again) this.set({ blame: null });
+      return false;
+    }
+    const same = all.find((j) => (culprit.junction ? j.junction === culprit.junction : j.head === culprit.head));
+    this.blame = { culprit, ...advice(culprit), cars: same?.cars.length ?? way.length, way, car };
+    this.changed();
+    return true;
+  }
+
+  private get blameMark() {
+    const b = this.blame;
+    if (!b) return null;
+    const { junction } = b.culprit;
+    return { way: b.way, at: b.culprit.at, r: junction ? reachOf(this.net, junction.node.id) + 2 : 5, text: b.cars > 1 ? `Holding up ${b.cars} cars` : "Here" };
   }
 
   // --- What is chosen -----------------------------------------------------
@@ -970,6 +1199,7 @@ export class Game {
   choose(p: Pick): void {
     if (this.ride) return;
     this.chosen = p;
+    this.blame = null;
     this.arm = null;
     this.follow = false;
     this.clearOfPanel(p);
@@ -1009,6 +1239,9 @@ export class Game {
         }
       }
       if (best) return { kind: "car", id: best.id };
+    }
+    if (this.tool === "select" || this.tool === "bulldoze") {
+      for (const l of this.map.lines ?? []) if (l.stops.slice(1, -1).some((s) => dist(s, p) < Math.max(3, slack))) return { kind: "line", id: l.id };
     }
     let node: NodeDoc | null = null;
     let gap = Infinity;
@@ -1086,7 +1319,7 @@ export class Game {
       this.snap = null;
       return;
     }
-    if (this.ride || this.trial || this.tool === "stamp" || this.tool === "chaos") {
+    if (this.ride || this.trial || this.tool === "stamp" || this.tool === "chaos" || this.tool === "line") {
       this.hover = null;
       this.snap = null;
       return;
@@ -1151,6 +1384,7 @@ export class Game {
   }
 
   cancelDraft(): void {
+    this.stops = [];
     this.start = null;
     this.bend = null;
     this.changed();
@@ -1159,6 +1393,7 @@ export class Game {
   setTool(tool: Tool): void {
     if (tool !== "select") this.stopRide();
     this.cancelDraft();
+    this.blame = null;
     this.tool = tool;
     this.hover = null;
     this.snap = null;
@@ -1178,11 +1413,16 @@ export class Game {
     const h = this.handle;
     const slack = (touch ? 22 : 12) / this.cam.zoom;
     const road = this.chosen?.kind === "road" ? roadOf(this.map, this.chosen.id) : undefined;
-    if (h && road && dist(h, p) < slack) {
-      this.remember("");
+    // Pressing without moving is only a click, so nothing starts until the first move.
+    let undo: Undo | null = null;
+    const begin = () => {
+      undo ??= this.remember("");
       this.dragging = true;
+    };
+    if (h && road && dist(h, p) < slack) {
       return {
         move: (q) => {
+          begin();
           const a = nodeOf(this.map, road.a);
           const b = nodeOf(this.map, road.b);
           const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -1193,8 +1433,9 @@ export class Game {
           this.rebuildDue = true;
         },
         drop: () => {
+          if (!undo) return;
           resettle(this.map, road.id);
-          this.finishDrag();
+          this.finishDrag(undo);
         },
       };
     }
@@ -1206,24 +1447,24 @@ export class Game {
     if (this.boom?.places.some((o) => o.id === id)) return null;
     const from = nodeOf(this.map, id);
     const off = { x: from.x - p.x, y: from.y - p.y };
-    this.remember("");
-    this.dragging = true;
     return {
       move: (q) => {
+        begin();
         const to = { x: q.x + off.x, y: q.y + off.y };
         moveNode(this.map, id, to);
         this.rebuildDue = true;
       },
       drop: () => {
+        if (!undo) return;
         settle(this.map, id);
-        this.finishDrag();
+        this.finishDrag(undo);
       },
     };
   }
 
-  private finishDrag(): void {
+  private finishDrag(undo: Undo): void {
     this.dragging = false;
-    if (this.refused()) return;
+    if (this.refused(undo)) return;
     this.edited = true;
     this.rebuild();
     this.store();
@@ -1294,7 +1535,8 @@ export class Game {
     if (this.test?.running) return this.stopTest(false);
     this.result = null;
     this.test = { running: true, level: 0.6, best: 0, bad: 0, since: 0, before: this.sim.demand };
-    this.sim.reset();
+    // The same traffic every time, so that only the roads make a difference.
+    this.sim.reset(TRIAL.seed);
     this.sim.demand = 0.6;
     this.paused = false;
     this.speed = Math.max(this.speed, 4);
@@ -1343,4 +1585,4 @@ export class Game {
 }
 
 /** What the interface may set directly. */
-type Settings = globalThis.Pick<Game, "tool" | "roadType" | "curved" | "bridge" | "speed" | "paused" | "heat" | "night" | "chosen" | "follow" | "message" | "result" | "unsaved" | "stamp" | "verdict" | "rideOver" | "arm" | "trouble" | "taxiOver" | "boomOver">;
+type Settings = globalThis.Pick<Game, "tool" | "roadType" | "curved" | "bridge" | "speed" | "paused" | "heat" | "night" | "chosen" | "follow" | "message" | "result" | "unsaved" | "stamp" | "verdict" | "rideOver" | "arm" | "trouble" | "taxiOver" | "boomOver" | "blame" | "lineKind">;

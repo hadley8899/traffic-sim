@@ -4,11 +4,12 @@
  *
  * It only knows about the map and the traffic, so a robot can play it in tests.
  */
-import { price, railLength, type Prices } from "../model/cost";
+import { price, railLength, tally, type Prices } from "../model/cost";
 import { addRoad, roadPath, roadsAt } from "../model/edit";
 import { dist, makeRandom, Path, type Pt } from "../model/geometry";
 import { emptyMap, MARKS, type MapDoc, type Mark } from "../model/types";
-import { DT, type Simulation } from "./simulation";
+import { GOALS, STARTS, TOWNS, type Goal, type HeadStart, type TownKind } from "../model/town";
+import { DT, type Simulation, type Weather } from "./simulation";
 
 /** Seconds in a week. */
 export const WEEK = 60;
@@ -48,7 +49,7 @@ export const PERKS: Perk[] = [
   { id: "tarmac", name: "Cheap tarmac", about: "Roads cost a fifth less.", most: 3 },
   { id: "bridges", name: "Bridge builders", about: "Bridges cost half as much extra.", most: 2 },
   { id: "junctions", name: "Lights on the house", about: "Traffic lights and roundabouts are free.", most: 1 },
-  { id: "buses", name: "Bus passes", about: "One driver in eight takes the bus instead.", most: 4 },
+  { id: "buses", name: "Bus passes", about: "One driver in eight stays at home, and bus and tram lines cost a quarter less.", most: 4 },
   { id: "tolls", name: "Toll booths", about: "Every trip earns a quarter more.", most: 4 },
   { id: "tea", name: "Tea van", about: "Everyone calms down, and waits a bit longer from now on.", most: 3 },
   { id: "lessons", name: "Driving lessons", about: "Drivers leave smaller gaps, so more fit through.", most: 3 },
@@ -86,6 +87,15 @@ export interface State {
   skip: boolean;
   offer: string[];
   over: string;
+  sky: Weather;
+  /** How cross the worst place got in each week, 0 to 1. */
+  diary: number[];
+  /** Absent in games saved before there were any. */
+  kind?: TownKind;
+  start?: HeadStart;
+  goals?: string[];
+  done?: string[];
+  rides?: number;
 }
 
 export class Boom implements State {
@@ -103,6 +113,18 @@ export class Boom implements State {
   offer: string[] = [];
   /** The name of whoever gave up. */
   over = "";
+  sky: Weather = "dry";
+  diary: number[] = [];
+  readonly kind: TownKind;
+  readonly start: HeadStart;
+  /** What to aim for, and what has been managed. */
+  goals: string[] = [];
+  done: string[] = [];
+  /** Goals met since the game last looked. */
+  met: Goal[] = [];
+  /** People carried by bus and tram. */
+  rides = 0;
+  private ridden = -1;
   /** Things to tell the player, oldest first. */
   news: string[] = [];
   /** A place that has just arrived, to look at. */
@@ -114,9 +136,19 @@ export class Boom implements State {
   private readonly riverAt: number;
   private readonly sites: Pt[];
 
-  constructor(seed: number, daily = "") {
+  /** The town of the day is always a plain one, so that everybody starts level. */
+  constructor(seed: number, daily = "", kind: TownKind = "market", start: HeadStart = "") {
     this.seed = seed;
     this.daily = daily;
+    this.kind = daily ? "market" : kind;
+    this.start = daily ? "" : start;
+    const g = this.roll(4000);
+    // One of each worth, and never two of the same sort.
+    const sort = (id: string) => id.replace(/\d+/, "");
+    if (!daily) for (const worth of [1, 2, 3]) {
+      const list = GOALS.filter((o) => o.worth === worth && !this.goals.some((id) => sort(id) === sort(o.id)));
+      this.goals.push(list[Math.floor(g() * list.length)].id);
+    }
     this.riverAt = (this.roll(3000)() - 0.5) * 110;
     this.sites = this.plan();
   }
@@ -142,15 +174,23 @@ export class Boom implements State {
   begin(): MapDoc {
     const r = this.roll(2000);
     const m = emptyMap(this.daily ? "Today's town" : "Boom Town");
-    if (r() < 0.7) {
+    if (r() < 0.7 || this.kind === "river") {
       const x = this.riverAt;
       m.rivers = [{ width: 24 + r() * 14, pts: [-1400, -700, -300, 0, 300, 700, 1400].map((y) => ({ x: x + (y ? (r() - 0.5) * 80 : 0), y })) }];
     }
+    if (this.kind === "river") {
+      // On the far side from the third place, which has enough to put up with.
+      const y = this.sites[2].y > 0 ? -115 : 115;
+      m.rivers!.push({ width: 26, pts: [-1400, -700, -300, 0, 300, 700, 1400].map((x) => ({ x, y: y + (x ? (r() - 0.5) * 50 : 0) })) });
+      this.money += 300;
+    }
+    if (this.start === "savings") this.money += 200;
     addRoad(m, { from: this.sites[0], to: this.sites[1], type: "street", banks: true });
     for (const [i, mark] of (["homes", "offices", "homes"] as const).entries()) this.settle(m, this.sites[i], mark, r);
     this.arrival = null;
     this.price(m);
     this.news = [`${this.places[2].name} needs a road. Join it to the town.`];
+    if (this.start === "perk") this.choices(m, this.roll(5000));
     return m;
   }
 
@@ -178,11 +218,11 @@ export class Boom implements State {
   }
 
   get prices(): Prices {
-    return { road: 0.8 ** this.has("tarmac"), bridge: 0.5 ** this.has("bridges"), junction: this.has("junctions") ? 0 : 1 };
+    return { road: 0.8 ** this.has("tarmac"), bridge: 0.5 ** this.has("bridges"), junction: this.has("junctions") ? 0 : 1, line: 0.75 ** this.has("buses") };
   }
 
   get fare(): number {
-    return FARE * (1 + 0.25 * this.has("tolls"));
+    return FARE * (1 + 0.25 * this.has("tolls")) * (this.kind === "winter" ? 4 / 3 : 1);
   }
 
   /** Takes the map as it is now as paid for. */
@@ -227,7 +267,9 @@ export class Boom implements State {
     sim.demand = 0.875 ** this.has("buses");
     sim.keen = 0.88 ** this.has("lessons");
     sim.days = false;
+    sim.weather = this.sky;
     this.counted = sim.arrived;
+    this.ridden = sim.transit.total;
   }
 
   /** Call after every step of the simulation. Returns true if the roads have changed. */
@@ -242,15 +284,62 @@ export class Boom implements State {
       this.trips += made;
       this.money += made * this.fare;
     }
-    if (this.tick++ % 15 === 0) this.moods(sim, m);
+    if (this.ridden < 0 || sim.transit.total < this.ridden) this.ridden = sim.transit.total;
+    this.rides += sim.transit.total - this.ridden;
+    this.ridden = sim.transit.total;
+    if (this.tick++ % 15 === 0) {
+      this.moods(sim, m);
+      this.check(m);
+    }
     if (this.clock < WEEK) return false;
     this.clock -= WEEK;
     this.week++;
     return this.grow(sim, m);
   }
 
+  private check(m: MapDoc): void {
+    if (this.over) return;
+    for (const id of this.goals) {
+      if (this.done.includes(id) || !this.reached(id, m)) continue;
+      this.done.push(id);
+      this.met.push(GOALS.find((g) => g.id === id)!);
+    }
+  }
+
+  private reached(id: string, m: MapDoc): boolean {
+    switch (id) {
+      case "trips100":
+        return this.trips >= 100;
+      case "trips300":
+        return this.trips >= 300;
+      case "trips600":
+        return this.trips >= 600;
+      case "week6":
+        return this.week >= 6;
+      case "week12":
+        return this.week >= 12;
+      case "rounds2":
+        return tally(m).roundabout >= 2;
+      case "bus20":
+        return this.rides >= 20;
+      case "bus80":
+        return this.rides >= 80;
+      case "rich":
+        return this.money >= 1500;
+      case "calm4":
+        // Whole weeks only, so the one going on does not count yet.
+        return this.week > 4 && this.diary.slice(this.week - 5, this.week - 1).every((a) => a < 0.25);
+      case "nolights":
+        return this.week >= 8 && !tally(m).signals;
+      case "small":
+        return this.week >= 10 && Object.entries(tally(m).metres).reduce((n, [type, len]) => n + (type === "rail" ? 0 : len), 0) < 2500;
+      default:
+        return false;
+    }
+  }
+
   private moods(sim: Simulation, m: MapDoc): void {
-    const patience = 1 + 0.25 * this.has("tea");
+    const patience = 1 + 0.25 * (this.has("tea") + (this.start === "patience" ? 1 : 0));
     const dt = 15 * DT;
     const ways = new Map(this.places.map((p) => [p, sim.gates.find((o) => o.gate.node.id === p.id)?.gate.enter ?? null]));
     const goes = (p: Place, q: Place) => {
@@ -265,7 +354,7 @@ export class Boom implements State {
       const n = m.nodes.find((o) => o.id === p.id);
       if (!g || !n) continue;
       const [start, growth] = TRADE[p.mark];
-      n.inflow = Math.min(30, start + growth * (this.week - p.week)) * (p.surge > this.time ? 3 : 1);
+      n.inflow = Math.min(30, start + growth * (this.kind === "commuter" ? 1.8 : 1) * (this.week - p.week)) * (p.surge > this.time ? 3 : 1);
       p.cut = p === hub || (goes(p, hub) && goes(hub, p)) ? "" : hub.name;
       let by = -1 / 18;
       if (p.cut) by = this.time - p.born > GRACE ? 1 / 55 : 0;
@@ -273,6 +362,8 @@ export class Boom implements State {
       p.anger = Math.max(0, p.anger + (by * dt) / (by > 0 ? patience : 1));
       if (p.anger >= 1 && !this.over) this.over = p.name;
     }
+    while (this.diary.length < this.week) this.diary.push(0);
+    this.diary[this.week - 1] = Math.min(1, Math.max(this.diary[this.week - 1], this.worst.anger));
   }
 
   private grow(sim: Simulation, m: MapDoc): boolean {
@@ -280,6 +371,7 @@ export class Boom implements State {
     const names = this.places.length;
     this.news = [];
     if (this.skip) this.news.push("Bank holiday: nobody new this week.");
+    else if (this.kind === "commuter" && this.week % 2) this.news.push("Nobody new this week, but everywhere is busier.");
     else {
       const site = this.sites.find((s) => this.fits(m, s));
       const kinds = MARKS.filter((k) => this.places.filter((p) => p.mark === k).length < (k === "homes" ? 7 : k === "offices" ? 5 : 2));
@@ -295,9 +387,9 @@ export class Boom implements State {
     // The weather changes, and things happen.
     const sky = r();
     const was = sim.weather;
-    sim.weather = this.week < 4 ? "dry" : sky < 0.16 ? "rain" : sky < 0.23 ? "snow" : "dry";
+    this.sky = sim.weather = this.kind === "winter" ? (sky < 0.7 ? "snow" : "dry") : this.week < 4 ? "dry" : sky < 0.16 ? "rain" : sky < 0.23 ? "snow" : "dry";
     if (sim.weather !== was) this.news.push(sim.weather === "dry" ? "The weather has cleared up." : sim.weather === "rain" ? "Rain all week. Traffic will be slower." : "Snow! Everyone is crawling.");
-    if (this.week >= 6 && !this.railway && r() < 0.5) this.layRailway(m, r);
+    if (this.week >= 6 && !this.railway && this.kind !== "river" && r() < 0.5) this.layRailway(m, r);
     const ground = this.places.find((p) => p.mark === "stadium" && p.week < this.week);
     const luck = r();
     if (ground && luck < 0.45) {
@@ -308,10 +400,14 @@ export class Boom implements State {
       sim.mischief.add("rex", { x: 0, y: 0 }, sim);
       this.news.push("Something very large is walking towards town.");
     }
-    const can = PERKS.filter((p) => this.has(p.id) < p.most && (p.id !== "bridges" || m.rivers || this.railway));
-    while (this.offer.length < 3 && can.length) this.offer.push(can.splice(Math.floor(r() * can.length), 1)[0].id);
+    this.choices(m, r);
     this.price(m);
     return true;
+  }
+
+  private choices(m: MapDoc, r: () => number): void {
+    const can = PERKS.filter((p) => this.has(p.id) < p.most && (p.id !== "bridges" || m.rivers || this.railway));
+    while (this.offer.length < 3 && can.length) this.offer.push(can.splice(Math.floor(r() * can.length), 1)[0].id);
   }
 
   /** Is there space for a place here? */
@@ -377,8 +473,8 @@ export class Boom implements State {
   }
 
   save(): State {
-    const { seed, daily, week, clock, time, money, trips, perks, places, skip, offer, over } = this;
-    return { seed, daily, week, clock, time, money, trips, perks, places, skip, offer, over };
+    const { seed, daily, week, clock, time, money, trips, perks, places, skip, offer, over, sky, diary, kind, start, goals, done, rides } = this;
+    return { seed, daily, week, clock, time, money, trips, perks, places, skip, offer, over, sky, diary, kind, start, goals, done, rides };
   }
 
   /** Picks up a saved game, or returns null if it does not make sense. */
@@ -389,13 +485,15 @@ export class Boom implements State {
     const known = (id: unknown) => PERKS.some((p) => p.id === id);
     if (!s.perks.every(known) || !s.offer.every(known)) return null;
     if (!s.places.every((p) => p && MARKS.includes(p.mark) && typeof p.name === "string" && [p.anger, p.born, p.week, p.surge].every(num) && m.nodes.some((n) => n.id === p.id))) return null;
-    const b = new Boom(s.seed, typeof s.daily === "string" ? s.daily : "");
-    Object.assign(b, { week: s.week, clock: s.clock, time: s.time, money: s.money, trips: s.trips, perks: s.perks, places: s.places.map((p) => ({ ...p, cut: "" })), skip: !!s.skip, offer: s.offer });
+    const kind = TOWNS.find((t) => t.id === s.kind)?.id;
+    const b = new Boom(s.seed, typeof s.daily === "string" ? s.daily : "", kind, STARTS.find((t) => t.id === s.start)?.id);
+    const goals = (list: unknown) => (Array.isArray(list) ? GOALS.filter((g) => list.includes(g.id)).map((g) => g.id) : []);
+    Object.assign(b, { week: s.week, clock: s.clock, time: s.time, money: s.money, trips: s.trips, perks: s.perks, places: s.places.map((p) => ({ ...p, cut: "" })), skip: !!s.skip, offer: s.offer, sky: s.sky === "rain" || s.sky === "snow" ? s.sky : "dry", diary: Array.isArray(s.diary) && s.diary.every(num) ? s.diary.slice(0, 200) : [], goals: goals(s.goals), done: goals(s.done), rides: num(s.rides) ? s.rides : 0 });
     b.price(m);
     return b;
   }
 }
 
-/** The same town for everyone on the same day. */
-export const today = (now = new Date()): string => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+/** The same town for everyone on the same day, by the clock in London. */
+export const today = (now = new Date()): string => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 export const seedOf = (day: string): number => [...day].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) >>> 1;

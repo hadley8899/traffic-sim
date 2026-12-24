@@ -66,6 +66,17 @@ const busSprite = (l: number, w: number) =>
     box(g, -4.2, -0.5, 1.2, 1, 0.15, "#a11d25");
   });
 
+/** Half a tram. The front half has the driver's window. */
+const tramSprite = (front: boolean, l: number, w: number) =>
+  sprite(`tram${front}`, l, w, (g) => {
+    box(g, -l / 2, -w / 2, l, w, front ? 0.9 : 0.5, "#e9ece6");
+    box(g, -l / 2 + 0.1, -w / 2, l - (front ? 1.4 : 0.6), 0.42, 0, "#00805a");
+    box(g, -l / 2 + 0.1, w / 2 - 0.42, l - (front ? 1.4 : 0.6), 0.42, 0, "#00805a");
+    box(g, front ? l / 2 - 1 : -l / 2 + 0.3, -w / 2 + 0.3, 0.6, w - 0.6, 0.25, GLASS);
+    box(g, -l / 2 + 1.6, -0.55, 2.2, 1.1, 0.2, "#c9cdc6");
+    box(g, 0.6, -0.55, 1.8, 1.1, 0.2, "#c9cdc6");
+  });
+
 const ambulanceSprite = (l: number, w: number) =>
   sprite("ambulance", l, w, (g) => {
     box(g, -l / 2, -w / 2, l, w, 0.35, "#f7f7f0");
@@ -228,7 +239,7 @@ export function drawCars(g: Ctx, sim: Simulation, bridge: boolean, o: CarView): 
     }
     if (zoom < 1.6) {
       // Too small to see any detail.
-      g.fillStyle = c.spec.kind === "taxi" ? "#ffc91f" : c.spec.kind === "ambulance" ? (o.time % 0.4 < 0.2 ? "#3b8bff" : "#ffffff") : c.spec.kind === "bus" ? "#b5232b" : c.spec.kind === "lorry" ? TRAILER[c.colour % TRAILER.length] : c.spec.kind === "van" ? VAN[c.colour % VAN.length] : PAINT[c.colour % PAINT.length];
+      g.fillStyle = c.spec.kind === "taxi" ? "#ffc91f" : c.spec.kind === "ambulance" ? (o.time % 0.4 < 0.2 ? "#3b8bff" : "#ffffff") : c.spec.kind === "bus" ? "#b5232b" : c.spec.kind === "tram" ? "#e9ece6" : c.spec.kind === "lorry" ? TRAILER[c.colour % TRAILER.length] : c.spec.kind === "van" ? VAN[c.colour % VAN.length] : PAINT[c.colour % PAINT.length];
       const grow = zoom < 0.8 ? 1.35 : 1.1;
       g.translate(p.x, p.y);
       g.rotate(p.h);
@@ -252,6 +263,13 @@ export function drawCars(g: Ctx, sim: Simulation, bridge: boolean, o: CarView): 
       stamp(g, trailerSprite(c.colour, l - 3.1), tail.x, tail.y, tail.h);
       const cab = carPose(sim, c, o.since, 0, 2.8);
       stamp(g, cabSprite(c.colour), cab.x, cab.y, cab.h);
+    } else if (c.spec.kind === "tram") {
+      const half = l / 2;
+      tail = carPose(sim, c, o.since, half, half);
+      rear = half;
+      stamp(g, tramSprite(false, half - 0.15, w), tail.x, tail.y, tail.h);
+      const nose = carPose(sim, c, o.since, 0, half);
+      stamp(g, tramSprite(true, half - 0.15, w), nose.x, nose.y, nose.h);
     } else stamp(g, bodySprite(c), p.x, p.y, p.h);
 
     if (c.spec.kind === "ambulance") {

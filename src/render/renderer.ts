@@ -3,6 +3,7 @@ import { curvePts, offsetPts, Path, type Pt } from "../model/geometry";
 import { ROAD_TYPES, roadHalfWidth, type RoadTypeId } from "../model/types";
 import type { Link, Network } from "../net/network";
 import type { Simulation } from "../sim/simulation";
+import { lineColour, lineName, type Line } from "../sim/transit";
 import type { Fare } from "../sim/taxi";
 import { drawBallast, drawGuards, drawPeople, drawRivers, drawSteel, drawTrains, drawWeather, drawZebras } from "./extras";
 import { drawCarLights, drawCars, drawLamps, drawSignals, type CarView } from "./cars";
@@ -17,7 +18,7 @@ export interface Camera {
   zoom: number;
 }
 
-export type Pick = { kind: "node" | "road" | "car"; id: number } | null;
+export type Pick = { kind: "node" | "road" | "car" | "line"; id: number } | null;
 
 export interface Draft {
   type: RoadTypeId;
@@ -74,6 +75,12 @@ export interface Overlay {
   ghost: Ghost | null;
   /** A road to point out while its lanes are being set. */
   arm: number | null;
+  /** What is holding up a queue: the way there, and the place itself. */
+  blame: { way: Pt[]; at: Pt; r: number; text: string } | null;
+  /** A bus or tram line being drawn. */
+  newLine: { stops: Pt[]; to: Pt | null; ok: boolean; note: string; tram: boolean } | null;
+  /** Show every line, and not only the chosen one. */
+  lines: boolean;
   /** The car the player is driving, or -1. */
   driving: number;
   /** Seconds since the last step of the simulation. */
@@ -213,6 +220,7 @@ export class Renderer {
     world();
     if (o.heat) this.heat(net, false, cam.zoom);
     drawCraters(g, sim);
+    this.rails(sim, false, cam.zoom);
     this.marks(net, o, cam.zoom, sim);
     if (o.way) this.route(o.way, cam.zoom, 0.55);
     drawCars(g, sim, false, cars);
@@ -226,6 +234,7 @@ export class Renderer {
       this.lay(this.above, cam);
       world();
       if (o.heat) this.heat(net, true, cam.zoom);
+      this.rails(sim, true, cam.zoom);
       drawTrains(g, sim, true, o.since, cam.zoom, o.dark);
       drawCars(g, sim, true, cars);
       drawSignals(g, sim, net, true, cam.zoom);
@@ -263,6 +272,19 @@ export class Renderer {
     if (!o.way && o.driving >= 0 && sim.wheel?.car.next) this.route([sim.wheel.car.next], cam.zoom);
     if (o.ghost) for (const l of o.ghost.lines) this.band(l.pts, l.type, l.bridge, o.ghost.ok, cam.zoom);
     if (o.fare) this.passenger(o.fare, cam.zoom, now / 1000);
+    if (o.lines) {
+      // Lines start and finish at road ends, so point those out.
+      g.strokeStyle = "#ffd23f";
+      g.lineWidth = 3 / cam.zoom;
+      for (const { node } of net.gates) {
+        g.beginPath();
+        g.arc(node.x, node.y, 24 / cam.zoom, 0, Math.PI * 2);
+        g.stroke();
+      }
+    }
+    if (sim.transit.lines.length) this.lines(sim, o, cam.zoom);
+    if (o.newLine) this.newLine(o.newLine, cam.zoom);
+    if (o.blame) this.culprit(o.blame, cam.zoom, now / 1000);
     if (o.aim) this.target(o.aim, cam.zoom, now / 1000);
     if (o.labels) this.labels(sim, cam, o.beacons, now / 1000);
     this.draft(o, cam.zoom);
@@ -408,6 +430,120 @@ export class Renderer {
     g.moveTo(p.x, p.y - r / 3);
     g.lineTo(p.x, p.y + r / 3);
     g.stroke();
+  }
+
+  /** Tram rails, set into the road. */
+  private rails(sim: Simulation, bridge: boolean, zoom: number): void {
+    const { g } = this;
+    if (zoom < 0.5) return;
+    for (const l of sim.transit.lines) {
+      if (l.doc.kind !== "tram") continue;
+      g.strokeStyle = "#a9adb3";
+      g.lineWidth = Math.max(0.16, 0.7 / zoom);
+      for (const t of l.trace) if (t.bridge === bridge) for (const side of [-0.72, 0.72]) {
+        this.path(offsetPts(t.pts, side));
+        g.stroke();
+      }
+    }
+  }
+
+  /** Where the lines run, and their stops. */
+  private lines(sim: Simulation, o: Overlay, zoom: number): void {
+    const { g } = this;
+    const docs = sim.net.doc.lines ?? [];
+    const chosen = o.chosen?.kind === "line" ? o.chosen.id : -1;
+    const shown = (l: Line) => o.lines || l.doc.id === chosen;
+    for (const l of sim.transit.lines) {
+      if (!shown(l)) continue;
+      const quiet = chosen >= 0 && l.doc.id !== chosen;
+      g.globalAlpha = quiet ? 0.25 : 0.8;
+      g.strokeStyle = lineColour(l.doc, docs);
+      g.lineWidth = Math.max(1.6, 4 / zoom);
+      g.lineJoin = "round";
+      g.lineCap = "round";
+      for (const t of l.trace) {
+        this.path(t.pts);
+        g.stroke();
+      }
+      g.lineJoin = "miter";
+      g.lineCap = "butt";
+    }
+    g.globalAlpha = 1;
+    for (const l of sim.transit.lines) {
+      const colour = lineColour(l.doc, docs);
+      const big = shown(l);
+      if (!big && zoom < 0.8) continue;
+      l.stops.forEach((s, i) => {
+        const end = i === 0 || i === l.stops.length - 1;
+        // The signs at the road ends say enough.
+        if (end && !big) return;
+        const r = Math.max(big ? 3 : 2, (big ? 7 : 5) / zoom);
+        g.beginPath();
+        g.arc(s.x, s.y, r, 0, Math.PI * 2);
+        g.fillStyle = "#fff";
+        g.fill();
+        g.lineWidth = r * 0.5;
+        g.strokeStyle = colour;
+        g.stroke();
+        const people = s.waiting[0].length + s.waiting[1].length;
+        if (l.doc.id === chosen && people) this.tag(s, `${people} waiting`, colour, zoom, end ? 24 : r * zoom + 5);
+      });
+      if (o.lines && chosen < 0 && l.stops[0]) this.tag(l.stops[0], lineName(l.doc, docs), colour, zoom, 24);
+    }
+  }
+
+  private newLine(n: NonNullable<Overlay["newLine"]>, zoom: number): void {
+    const { g } = this;
+    const pts = n.to ? [...n.stops, n.to] : n.stops;
+    if (!pts.length) return;
+    g.strokeStyle = "#ffd23f";
+    g.lineWidth = Math.max(1.4, 3.5 / zoom);
+    g.setLineDash([10 / zoom, 7 / zoom]);
+    this.path(pts);
+    g.stroke();
+    g.setLineDash([]);
+    for (const p of pts) {
+      const r = Math.max(3, 7 / zoom);
+      g.beginPath();
+      g.arc(p.x, p.y, r, 0, Math.PI * 2);
+      g.fillStyle = "#fff";
+      g.fill();
+      g.lineWidth = r * 0.5;
+      g.strokeStyle = "#1f2a24";
+      g.stroke();
+    }
+    if (n.to) this.tag(n.to, n.note, n.ok ? "#1f2a24" : "#b3261e", zoom, 26);
+  }
+
+  /** Follows a queue to whatever started it. */
+  private culprit(b: NonNullable<Overlay["blame"]>, zoom: number, time: number): void {
+    const { g } = this;
+    const red = "#ff4438";
+    if (b.way.length > 1) {
+      g.lineJoin = "round";
+      g.lineCap = "round";
+      for (const [colour, wide] of [["rgba(255,255,255,.85)", 7], [red, 4]] as const) {
+        g.strokeStyle = colour;
+        g.lineWidth = Math.max(wide / zoom, wide / 6);
+        this.path(b.way);
+        g.stroke();
+      }
+      g.lineCap = "butt";
+      g.lineJoin = "miter";
+    }
+    const pulse = still ? 0.4 : (time * 0.7) % 1;
+    const r = Math.max(b.r, 14 / zoom);
+    g.strokeStyle = red;
+    g.lineWidth = 3.5 / zoom;
+    g.beginPath();
+    g.arc(b.at.x, b.at.y, r, 0, Math.PI * 2);
+    g.stroke();
+    g.globalAlpha = 1 - pulse;
+    g.beginPath();
+    g.arc(b.at.x, b.at.y, r + (pulse * 22) / zoom, 0, Math.PI * 2);
+    g.stroke();
+    g.globalAlpha = 1;
+    this.tag(b.at, b.text, "#b3261e", zoom, r * zoom + 14);
   }
 
   private popup(p: Popup, now: number, zoom: number): void {

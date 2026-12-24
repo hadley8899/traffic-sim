@@ -94,6 +94,27 @@ export interface River {
   width: number;
 }
 
+export type LineKind = "bus" | "tram";
+export const MOST_LINES = 12;
+export const MOST_STOPS = 12;
+
+/** A stop on a line. The first and last are road ends, and `at` says which. */
+export interface StopDoc {
+  x: number;
+  y: number;
+  at?: number;
+}
+
+/** A bus or tram line, there and back. */
+export interface LineDoc {
+  id: number;
+  kind: LineKind;
+  name?: string;
+  /** Seconds between one and the next. */
+  every: number;
+  stops: StopDoc[];
+}
+
 export interface MapDoc {
   v: 2;
   name: string;
@@ -102,6 +123,7 @@ export interface MapDoc {
   roads: RoadDoc[];
   /** Roads can only cross these on a bridge. */
   rivers?: River[];
+  lines?: LineDoc[];
 }
 
 export const emptyMap = (name = "My map"): MapDoc => ({ v: 2, name, next: 1, nodes: [], roads: [] });

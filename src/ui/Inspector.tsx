@@ -1,6 +1,8 @@
-import { ArrowLeftRight, Building2, CarFront, CircleDot, Construction, Crosshair, Footprints, House, RefreshCw, Shuffle, Trash2, TrafficCone, TriangleAlert, X } from "lucide-react";
+import { ArrowLeftRight, Building2, CarFront, CircleDot, BusFront, CircleQuestionMark, Construction, Crosshair, Footprints, House, RefreshCw, Shuffle, Trash2, TrafficCone, TriangleAlert, Wrench, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { nodeOf, roadOf, roadPath } from "../model/edit";
+import { lineCost, pounds } from "../model/cost";
+import { lineColour, lineName, SEATS } from "../sim/transit";
 import { MARKS, ROAD_TYPES, type Mark, type Control, type NodeDoc, type RoadTypeId } from "../model/types";
 import type { Track } from "../net/network";
 import { Lanes } from "./Lanes";
@@ -23,12 +25,45 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** What holds a queue up, and what might help. */
+function BlamePanel() {
+  const game = useGame();
+  const { culprit, what, tip, cars } = game.blame!;
+  const j = culprit.junction;
+  return (
+    <section className="card inspector" aria-label="Why is it stuck?">
+      <header>
+        <h2>Why is it stuck?</h2>
+        <button className="icon" aria-label="Close" onClick={() => game.set({ blame: null })}>
+          <X size={18} />
+        </button>
+      </header>
+      <div className="body">
+        <p className="cause">{what}</p>
+        <p>
+          <b>Try this:</b> {tip}
+        </p>
+        <p className="live">
+          <b>{cars}</b> {cars === 1 ? "car is" : "cars are"} waiting because of it
+        </p>
+        {j && !game.trial && (
+          <button className="button main" onClick={() => game.choose({ kind: "node", id: j.node.id })}>
+            <Wrench size={16} /> Change this junction
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function Inspector() {
   const game = useGame();
+  if (game.blame && !game.ride) return <BlamePanel />;
   const { chosen } = game;
   if (!chosen || game.ride || game.trial) return null;
   if (chosen.kind === "car") return <CarPanel />;
   if (chosen.kind === "road") return <RoadPanel key={chosen.id} id={chosen.id} />;
+  if (chosen.kind === "line") return <LinePanel key={chosen.id} id={chosen.id} />;
   const j = game.net.junctions.get(chosen.id);
   if (!j) return <RailPanel key={chosen.id} id={chosen.id} />;
   return j.arms.length === 1 ? <GatePanel key={chosen.id} id={chosen.id} /> : <JunctionPanel key={chosen.id} id={chosen.id} />;
@@ -271,6 +306,7 @@ function RoadPanel({ id }: { id: number }) {
   const links = game.net.links.filter((l) => l.road.id === id);
   const flow = links.length ? Math.round((links.reduce((s, l) => s + l.flow, 0) / links.length) * 100) : 100;
   const cars = links.reduce((s, l) => s + l.lanes.reduce((k, lane) => k + lane.cars.length, 0), 0);
+  const stuck = links.flatMap((l) => l.lanes.flatMap((lane) => lane.cars)).filter((c) => c.v < 1.5);
   return (
     <Panel title={type.name}>
       <p>{type.about}.</p>
@@ -308,6 +344,11 @@ function RoadPanel({ id }: { id: number }) {
       <p className="live">
         <b>{cars}</b> {cars === 1 ? "car" : "cars"}, flowing at <b>{flow}%</b>
       </p>
+      {stuck.length > 1 && (
+        <button className="button main" onClick={() => game.askWhy(stuck[stuck.length - 1].id)}>
+          <CircleQuestionMark size={16} /> Why is it stuck?
+        </button>
+      )}
       <button className="button danger" onClick={() => game.remove({ kind: "road", id })}>
         <Trash2 size={16} /> Bulldoze
       </button>
@@ -315,7 +356,57 @@ function RoadPanel({ id }: { id: number }) {
   );
 }
 
-const KINDS = { car: "Car", van: "Van", bus: "Bus", lorry: "Lorry", ambulance: "Ambulance", taxi: "Taxi" };
+function LinePanel({ id }: { id: number }) {
+  const game = useGame();
+  useTicking(500);
+  const all = game.map.lines ?? [];
+  const doc = all.find((l) => l.id === id);
+  const line = game.lineOf(id);
+  if (!doc || !line) return null;
+  const out = game.sim.cars.filter((c) => c.run?.line === line);
+  const aboard = out.reduce((n, c) => n + c.run!.aboard.length, 0);
+  const waiting = line.stops.reduce((n, s) => n + s.waiting[0].length + s.waiting[1].length, 0);
+  const what = doc.kind === "tram" ? "tram" : "bus";
+  const { name: _, ...unnamed } = doc;
+  const plain = lineName(unnamed, all.map((l) => (l === doc ? unnamed : l)));
+  const oneWay = !line.problem && line.ways.some((w) => !w);
+  return (
+    <Panel title={lineName(doc, all)}>
+      <p className="line-ends">
+        <i style={{ background: lineColour(doc, all) }} />
+        {game.gateName(doc.stops[0].at!)} to {game.gateName(doc.stops[doc.stops.length - 1].at!)}
+      </p>
+      {line.problem ? (
+        <p className="warn">
+          <TriangleAlert size={16} /> {line.problem}
+        </p>
+      ) : (
+        <dl className="facts">
+          <dt>Trips so far</dt>
+          <dd>{line.carried}</dd>
+          <dt>On board</dt>
+          <dd>
+            {aboard} of {out.length * SEATS[doc.kind]}
+          </dd>
+          <dt>Waiting</dt>
+          <dd>{waiting}</dd>
+        </dl>
+      )}
+      {oneWay && <p>It only runs one way, because a one-way street is in the way back.</p>}
+      <Slider label={`A ${what} every`} value={doc.every} min={20} max={180} step={10} show={`${doc.every} seconds`} onChange={(every) => game.setLine(id, { every }, "every")} />
+      {game.boom && <p>Worth {pounds(Math.round(lineCost(doc) * game.boom.prices.line))}. More often costs more.</p>}
+      <label className="field">
+        Name
+        <input type="text" value={doc.name ?? ""} maxLength={30} placeholder={plain} onChange={(e) => game.setLine(id, { name: e.target.value }, "line name")} />
+      </label>
+      <button className="button danger" onClick={() => game.remove({ kind: "line", id })}>
+        <Trash2 size={16} /> Remove this line
+      </button>
+    </Panel>
+  );
+}
+
+const KINDS = { car: "Car", van: "Van", bus: "Bus", lorry: "Lorry", ambulance: "Ambulance", taxi: "Taxi", tram: "Tram" };
 
 function CarPanel() {
   const game = useGame();
@@ -326,6 +417,8 @@ function CarPanel() {
   const broken = c.broken > now;
   const doing = broken
     ? "Broken down"
+    : c.run?.until
+      ? "At a stop"
     : c.v < 1
       ? c.why === "light"
         ? "Waiting at the lights"
@@ -347,6 +440,12 @@ function CarPanel() {
   return (
     <Panel title={KINDS[c.spec.kind]}>
       <dl className="facts">
+        {c.run && (
+          <>
+            <dt>On board</dt>
+            <dd>{c.run.aboard.length}</dd>
+          </>
+        )}
         <dt>From</dt>
         <dd>{game.gateName(c.origin)}</dd>
         <dt>To</dt>
@@ -358,10 +457,20 @@ function CarPanel() {
         <dt>Now</dt>
         <dd>{doing}</dd>
       </dl>
+      {c.run && (
+        <button className="button" onClick={() => game.choose({ kind: "line", id: c.run!.line.doc.id })}>
+          <BusFront size={16} /> See the whole line
+        </button>
+      )}
+      {c.v < 1.5 && (
+        <button className="button main" onClick={() => game.askWhy(c.id)}>
+          <CircleQuestionMark size={16} /> Why is it stuck?
+        </button>
+      )}
       <button className="button" aria-pressed={game.follow} onClick={() => { if (!game.follow) game.cam.zoom = Math.max(game.cam.zoom, 4); game.set({ follow: !game.follow }); }}>
         <Crosshair size={16} /> {game.follow ? "Stop following" : "Follow it"}
       </button>
-      {c.spec.kind !== "ambulance" && (
+      {c.spec.kind !== "ambulance" && c.spec.kind !== "tram" && (
         <button className="button main" onClick={() => game.drive(c)}>
           <CarFront size={16} /> Drive it
         </button>

@@ -1,10 +1,12 @@
-import { CirclePlus, Construction, Flame, Footprints, Orbit, Tornado, MousePointer2, Pause, Play, RotateCw, Spline, Trash2, Waypoints } from "lucide-react";
+import { BusFront, CirclePlus, Construction, Flame, Footprints, Orbit, Tornado, MousePointer2, Pause, Play, RotateCw, Spline, TramFront, Trash2, TriangleAlert, Waypoints } from "lucide-react";
 import { CROSSING } from "../app/game";
 import { pounds } from "../model/cost";
 import { stampLines, STAMPS, type Stamp } from "../model/stamps";
 import type { Trouble } from "../sim/mischief";
 import { ROAD_TYPES, roadHalfWidth, type RoadTypeId } from "../model/types";
 import { RoadIcon } from "./RoadIcon";
+import { lineColour, lineName } from "../sim/transit";
+import { Choice } from "./bits";
 import { useGame, useTicking } from "./useGame";
 import type { ReactNode } from "react";
 
@@ -91,6 +93,31 @@ export function Toolbar() {
           </div>
         </div>
       )}
+      {tool === "line" && (
+        <div className="card roads lines" role="group" aria-label="Bus and tram lines">
+          <div className="road-options">
+            <Choice label="New line" value={game.lineKind} onChange={(lineKind) => game.set({ lineKind })} options={[{ id: "bus", name: "Bus", icon: <BusFront size={17} /> }, { id: "tram", name: "Tram", icon: <TramFront size={17} /> }]} />
+            {purse}
+            <p>
+              {game.stops.length
+                ? "Click streets to add stops, then a road end to finish. Esc to stop."
+                : game.lineKind === "bus"
+                  ? "Click a road end to start a line. People near its stops leave the car at home."
+                  : "Click a road end to start a line. Trams cost more, carry more, and lights turn green for them."}
+            </p>
+          </div>
+          {!!game.map.lines?.length && (
+            <div className="line-list">
+              {game.map.lines.map((l, _, all) => (
+                <button key={l.id} aria-pressed={game.chosen?.kind === "line" && game.chosen.id === l.id} onClick={() => game.choose({ kind: "line", id: l.id })}>
+                  <i style={{ background: lineColour(l, all) }} /> {lineName(l, all)}
+                  {game.lineOf(l.id)?.problem && <TriangleAlert size={15} aria-label="Not running" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {tool === "chaos" && (
         <div className="card roads chaos" role="group" aria-label="Trouble to cause">
           <div className="road-types">
@@ -145,6 +172,11 @@ export function Toolbar() {
           <button className="tool" aria-pressed={tool === "stamp"} onClick={() => game.setTool("stamp")} title="Ready-made junctions and crossings (A)">
             <CirclePlus size={20} /> Add
           </button>
+          {!game.rules && (
+            <button className="tool" aria-pressed={tool === "line"} onClick={() => game.setTool("line")} title="Bus and tram lines (L)">
+              <BusFront size={20} /> Lines
+            </button>
+          )}
           <button className="tool danger" aria-pressed={tool === "bulldoze"} onClick={() => game.setTool("bulldoze")} title="Bulldoze (B)">
             {tool === "bulldoze" ? <Construction size={20} /> : <Trash2 size={20} />} Bulldoze
           </button>

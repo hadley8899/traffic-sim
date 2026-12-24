@@ -1,4 +1,5 @@
 import type { Conflict, Link, Seg } from "../net/network";
+import type { Run } from "./transit";
 
 export interface Hold {
   turn: Seg;
@@ -11,7 +12,7 @@ export interface Hold {
   stop: number;
 }
 
-export type Kind = "car" | "van" | "bus" | "lorry" | "ambulance" | "taxi";
+export type Kind = "car" | "van" | "bus" | "lorry" | "ambulance" | "taxi" | "tram";
 
 export interface VehicleSpec {
   kind: Kind;
@@ -30,6 +31,7 @@ export const VEHICLES: Record<Kind, VehicleSpec> = {
   lorry: { kind: "lorry", length: 12.5, width: 2.5, accel: 0.9, pace: 0.82, share: 0.07 },
   ambulance: { kind: "ambulance", length: 6, width: 2.1, accel: 2.4, pace: 1.35, share: 0 },
   taxi: { kind: "taxi", length: 4.5, width: 1.9, accel: 2.4, pace: 1, share: 0 },
+  tram: { kind: "tram", length: 18, width: 2.5, accel: 1.3, pace: 0.9, share: 0 },
 };
 
 export interface Vehicle {
@@ -45,6 +47,8 @@ export interface Vehicle {
   a: number;
   /** Total metres driven. */
   odo: number;
+  /** Seconds the trip so far would take on empty roads. */
+  free: number;
   /** Segments just left, newest first, so the back of the car follows the front. */
   trail: Seg[];
   /** What comes next: a turn, then a lane, and so on. */
@@ -77,4 +81,6 @@ export interface Vehicle {
   aside: number;
   /** How far it has moved over within its lane, metres to the left. */
   lean: number;
+  /** The bus or tram line it is running on, if any. */
+  run: Run | null;
 }

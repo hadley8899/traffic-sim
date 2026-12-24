@@ -9,6 +9,8 @@ export const BADGES: Badge[] = [
   { id: "boom5", name: "Town planner", about: "Reach week 5 in Boom Town" },
   { id: "boom10", name: "Mayor", about: "Reach week 10 in Boom Town" },
   { id: "boom15", name: "Legend of the ring road", about: "Reach week 15 in Boom Town" },
+  { id: "goals", name: "Hat-trick", about: "Meet all three goals in one Boom Town" },
+  { id: "tram", name: "Clang clang", about: "Open a tram line" },
   { id: "daily", name: "Daily commuter", about: "Play today's town" },
   { id: "fare", name: "Where to?", about: "Drop off a taxi passenger" },
   { id: "cabbie", name: "The Knowledge", about: "Earn £100 in one taxi shift" },

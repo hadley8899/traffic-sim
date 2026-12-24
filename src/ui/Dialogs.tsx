@@ -61,7 +61,7 @@ export function Maps({ onClose }: { onClose: () => void }) {
   const [sure, setSure] = useState<string | null>(null);
   const presets = useMemo(() => PRESETS.map((p) => ({ ...p, map: p.make() })), []);
   const open = (m: MapDoc) => {
-    game.open(structuredClone(m));
+    game.swapFor(structuredClone(m));
     onClose();
   };
   return (
@@ -93,7 +93,7 @@ export function Maps({ onClose }: { onClose: () => void }) {
         </>
       )}
       <h3>Start from</h3>
-      <p>Opening a map replaces the one you have now. Save yours first if you want to keep it.</p>
+      <p>If you have changed the map you have now, it is kept under Your maps.</p>
       <button className="button" onClick={() => open(surprise((Math.random() * 1e9) | 0))}>
         <Shuffle size={16} /> Surprise me with a new town
       </button>
@@ -124,6 +124,12 @@ export function Help({ onClose }: { onClose: () => void }) {
         </li>
         <li>
           <b>Fix the jams.</b> Click a junction to try lights, a roundabout or giving way. Click any road to change it.
+        </li>
+        <li>
+          <b>Run buses and trams.</b> Choose Lines, click a road end, then some streets for stops, then another road end. People near the stops take it instead of driving.
+        </li>
+        <li>
+          <b>Ask why.</b> Click a car that is standing still, then Why is it stuck? The cone at the top finds the worst jam on the map.
         </li>
         <li>
           <b>See how good it is.</b> The rush hour test turns the traffic up until your roads cannot cope.
@@ -158,7 +164,7 @@ export function Help({ onClose }: { onClose: () => void }) {
       <dl className="keys">
         {[
           ["V", "Select"], ["R", "Draw roads"], ["B", "Bulldoze"], ["A", "Add something ready made"], ["[ and ]", "Turn it"], ["X", "Chaos"], ["C", "Curved road"], ["G", "Bridge"], ["Space or P", "Pause"], ["1, 2, 3", "Speed"],
-          ["H", "Show slow traffic"], ["N", "Night"], ["F", "Whole map"], ["Ctrl+Z", "Undo"], ["Delete", "Remove what is chosen"], ["Esc", "Stop or deselect"],
+          ["H", "Show slow traffic"], ["J", "Find the worst jam"], ["L", "Draw a bus or tram line"], ["N", "Night"], ["F", "Whole map"], ["Ctrl+Z", "Undo"], ["Delete", "Remove what is chosen"], ["Esc", "Stop or deselect"],
         ].map(([k, what]) => (
           <div key={k}>
             <dt>

@@ -7,3 +7,5 @@ dist
 .env
 tmp/
 *.tsbuildinfo
+data/
+scores.db*

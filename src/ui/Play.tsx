@@ -1,11 +1,12 @@
 import { Award, Building2, CalendarDays, CarTaxiFront, Lock } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { BADGES } from "../model/badges";
-import { record } from "../model/storage";
+import { record, townPoints } from "../model/storage";
 import { today } from "../sim/boom";
-import { bestBoom } from "./BoomTown";
+import { bestBoom, BoomStart } from "./BoomTown";
 import { Challenges } from "./Challenges";
 import { Dialog } from "./Dialogs";
+import { Scores } from "./Scores";
 import { useGame } from "./useGame";
 
 /** Every game there is to play. */
@@ -19,10 +20,12 @@ export function Play({ onClose }: { onClose: () => void }) {
   const best = bestBoom();
   const day = bestBoom(today());
   const fares = record("taxi");
+  const [setup, setSetup] = useState(false);
+  if (setup) return <BoomStart onClose={() => setSetup(false)} onStart={onClose} />;
   return (
     <Dialog title="Play" onClose={onClose}>
       <div className="games">
-        <button onClick={go(() => game.startBoom())}>
+        <button onClick={best || townPoints() ? () => setSetup(true) : go(() => game.startBoom())}>
           <Building2 size={34} />
           <b>Boom Town</b>
           <span>A town that never stops growing. Join up every new place before they lose patience.</span>
@@ -46,6 +49,7 @@ export function Play({ onClose }: { onClose: () => void }) {
           Carry on with {saved.daily ? "today's town" : "your town"}: week {saved.week}, {saved.trips} trips
         </button>
       )}
+      <Scores day={today()} />
       <h3>Challenges</h3>
       <Challenges onClose={onClose} />
       <h3>

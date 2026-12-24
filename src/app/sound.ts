@@ -85,6 +85,12 @@ export class Sound {
     }
   }
 
+  /** Stops everything while nobody is looking. */
+  sleep(asleep: boolean): void {
+    if (asleep) void this.ctx?.suspend();
+    else if (!this.quiet && this.ctx) void this.ctx.resume();
+  }
+
   hush(): void {
     this.update({ hum: 0, siren: 0, bell: 0, rain: 0, engine: null });
   }

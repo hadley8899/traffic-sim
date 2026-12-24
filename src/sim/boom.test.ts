@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addRoad, nodeOf, roadPath, roadsAt } from "../model/edit";
+import { GOALS, has, opened, STARTS, TOWNS, upNext, type HeadStart, type TownKind } from "../model/town";
 import type { MapDoc } from "../model/types";
 import { buildNetwork } from "../net/network";
 import { Boom, PERKS, seedOf } from "./boom";
@@ -28,9 +29,10 @@ function join(b: Boom, m: MapDoc): boolean {
   return done;
 }
 
-function play(seed: number, build: boolean, weeks: number): { b: Boom; m: MapDoc; arrived: number } {
-  const b = new Boom(seed);
+function play(seed: number, build: boolean, weeks: number, kind?: TownKind, start?: HeadStart): { b: Boom; m: MapDoc; arrived: number } {
+  const b = new Boom(seed, "", kind, start);
   const m = b.begin();
+  if (b.offer.length) b.take(b.offer[0], new Simulation(buildNetwork(m), seed), m);
   if (build) join(b, m);
   const sim = new Simulation(buildNetwork(m), seed);
   b.dress(sim);
@@ -111,6 +113,53 @@ describe("Boom Town", () => {
     expect(back.save()).toEqual(b.save());
     expect(back.balance(m)).toBe(Math.round(b.money));
     for (const bad of [null, {}, "x", { ...b.save(), places: [{}] }, { ...b.save(), perks: ["nope"] }, { ...b.save(), week: "2" }]) expect(Boom.load(bad, m)).toBeNull();
+  });
+
+  it("can be played in every kind of town, with every head start", () => {
+    for (const [i, { id }] of TOWNS.entries()) {
+      const { b, m } = play(i + 3, true, 5, id, STARTS[i].id);
+      expect(b.over, id).toBe("");
+      expect(b.trips, id).toBeGreaterThan(15);
+      const back = Boom.load(JSON.parse(JSON.stringify(b.save())), m)!;
+      expect([back.kind, back.start, back.goals]).toEqual([id, STARTS[i].id, b.goals]);
+    }
+    for (let seed = 0; seed < 40; seed++) {
+      const b = new Boom(seed, "", "river");
+      const m = b.begin();
+      expect(m.rivers!.length).toBe(2);
+      // The first job has to be one that can be paid for.
+      join(b, m);
+      expect(b.balance(m), `seed ${seed}`).toBeGreaterThan(0);
+    }
+  });
+
+  it("sets one goal of each worth, and gives each out once", () => {
+    const { b, m } = play(3, true, 3);
+    expect(b.goals.map((id) => GOALS.find((g) => g.id === id)!.worth)).toEqual([1, 2, 3]);
+    b.goals = GOALS.map((g) => g.id);
+    b.done = [];
+    b.met = [];
+    Object.assign(b, { trips: 1200, week: 12, money: 2000, rides: 300, diary: Array(12).fill(0.1) });
+    const sim = new Simulation(buildNetwork(m), 1);
+    b.dress(sim);
+    for (let i = 0; i < 40; i++) b.step(sim, m);
+    const all = GOALS.map((g) => g.id).filter((id) => id !== "rounds2");
+    expect(b.met.map((g) => g.id).sort()).toEqual([...all].sort());
+    expect(b.done.length).toBe(all.length);
+  });
+
+  it("keeps the town of the day plain", () => {
+    const b = new Boom(1, "2026-12-24", "river", "savings");
+    expect([b.kind, b.start, b.goals]).toEqual(["market", "", []]);
+  });
+
+  it("opens things up as points come in", () => {
+    expect(opened(0, 3)).toEqual(["Two rivers", "Savings"]);
+    expect(opened(3, 3)).toEqual([]);
+    expect(upNext(3)!.name).toBe("A friend on the council");
+    expect(upNext(99)).toBeNull();
+    expect(has(TOWNS, "winter", 8)).toBe(false);
+    expect(has(TOWNS, "winter", 9)).toBe(true);
   });
 
   it("offers three different perks and applies them", () => {

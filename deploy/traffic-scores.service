@@ -1,0 +1,18 @@
+# The scoreboard for the town of the day. Runs as the user, without sudo:
+#   cp deploy/traffic-scores.service ~/.config/systemd/user/ && systemctl --user enable --now traffic-scores
+[Unit]
+Description=Traffic Simulator scoreboard
+
+[Service]
+WorkingDirectory=%h/projects/traffic-sim
+Environment=PORT=18790
+Environment=SCORES=%h/projects/traffic-sim/data/scores.db
+Environment=NODE_NO_WARNINGS=1
+ExecStartPre=/usr/bin/mkdir -p %h/projects/traffic-sim/data
+ExecStart=/usr/local/bin/node server/scores.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

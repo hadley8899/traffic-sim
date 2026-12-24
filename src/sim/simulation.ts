@@ -12,6 +12,7 @@ import { Mischief } from "./mischief";
 import { stepWalk } from "./people";
 import { findRoutes, type Routes } from "./routes";
 import { trackPose, Trains } from "./trains";
+import { Transit, type Run } from "./transit";
 import { VEHICLES, type Hold, type Kind, type Vehicle } from "./vehicle";
 
 export const DT = 1 / 30;
@@ -56,7 +57,11 @@ export interface GateState {
   gate: Gate;
   /** Cars waiting to get in because the road is full. */
   queue: number;
+  /** Where those in the queue are going, when there are buses to choose from. */
+  going: number[];
   due: number;
+  /** Its own luck, so that what the player builds does not change who turns up. */
+  random: (() => number) | null;
   /** Nowhere to go from here. */
   cutOff: boolean;
 }
@@ -90,6 +95,7 @@ export class Simulation {
   emergencies = false;
   trains = new Trains();
   mischief = new Mischief();
+  transit = new Transit();
   /** Multiplies the gap drivers leave. */
   keen = 1;
   /** Road ends reached lately, for whoever wants to celebrate. */
@@ -107,18 +113,20 @@ export class Simulation {
   /** Cars part-way through changing lanes. */
   private ghosts = 0;
 
-  constructor(net: Network, seed = 1) {
+  /** With `fair`, every road end has its own dice: the same people turn up whatever is built. */
+  constructor(net: Network, private seed = 1, private fair = false) {
     this.net = net;
     this.random = makeRandom(seed);
     this.setGates();
     this.routes = findRoutes(net);
+    this.transit.setNetwork(net);
   }
 
   private setGates(): void {
     const old = new Map(this.gates.map((g) => [g.gate.node.id, g]));
     this.gates = this.net.gates.map((gate) => {
       const was = old.get(gate.node.id);
-      return { gate, queue: was?.queue ?? 0, due: was?.due ?? this.random() * 0.7, cutOff: false };
+      return { gate, queue: was?.queue ?? 0, going: was?.going ?? [], due: was?.due ?? this.random() * 0.7, cutOff: false, random: was?.random ?? (this.fair ? makeRandom((Math.imul(this.seed, 31) ^ Math.imul(gate.node.id, 104729)) >>> 0) : null) };
     });
   }
 
@@ -142,6 +150,7 @@ export class Simulation {
     this.trains.setNetwork(net);
     this.setGates();
     this.routes = findRoutes(net);
+    this.transit.setNetwork(net);
     const lanes = net.segs.filter((s) => s.kind === "lane");
     this.cars = this.cars.filter((c) => {
       const same = net.byKey.get(c.seg.key);
@@ -173,6 +182,7 @@ export class Simulation {
       const link = seg.link ?? net.links.find((l) => l.road.id === c.next?.road.id && l.dir === c.next.dir);
       if (!link) return false;
       c.link = link;
+      if (c.run) this.transit.again(c, link);
       // A car part-way over a junction still has its claim on the turn it is on.
       c.holds = seg.kind === "turn" ? [{ turn: seg, start: c.odo - c.s, order: ++this.claims, pending: [], stop: Infinity }] : [];
       if (seg.kind === "lane") return this.choose(c);
@@ -186,6 +196,14 @@ export class Simulation {
   /** Picks the next road for a car, and a new destination if the old one cannot be reached. */
   private choose(c: Vehicle): boolean {
     if (c === this.wheel?.car) return this.steer(c);
+    if (c.run) {
+      const at = c.run.way.path.indexOf(c.link, c.run.at);
+      if (at >= 0) c.run.at = at;
+      if (at >= 0 || this.transit.again(c, c.link)) {
+        c.next = c.run.way.path[c.run.at + 1] ?? null;
+        return true;
+      }
+    }
     let way = this.routes.get(c.dest)?.[c.link.idx];
     if (!way) {
       const dest = this.pickDest(c.origin, c.link);
@@ -195,6 +213,13 @@ export class Simulation {
     }
     c.next = way.next;
     return true;
+  }
+
+  /** The road a vehicle takes after this one. */
+  private onward(c: Vehicle, link: Link): Link | null {
+    const at = c.run ? c.run.way.path.indexOf(link, c.run.at) : -1;
+    if (at >= 0) return c.run!.way.path[at + 1] ?? null;
+    return this.routes.get(c.dest)?.[link.idx]?.next ?? null;
   }
 
   private pickDest(origin: number, from: Link): number | null {
@@ -226,6 +251,7 @@ export class Simulation {
       if (j.signal) this.runSignal(j, dt);
       if (j.walk) stepWalk(j, dt, this.days ? Math.min(1.5, busyAt(this.clock)) : 1, this.random);
     }
+    this.transit.step(this, dt);
     this.spawn(dt);
     this.runAmbulances(dt);
     this.ghosts = 0;
@@ -277,11 +303,21 @@ export class Simulation {
     const green = j.node.green ?? 14;
     const rush = this.ambulances ? sig.phases.findIndex((p) => p.some((a) => j.arms[a].in!.lanes.some((l) => l.cars.some((c) => c.spec.kind === "ambulance" && l.len - c.s < 110)))) : -1;
     if (rush >= 0) {
-      // Lights change for an ambulance.
-      if (sig.phase === rush && sig.stage === "green") return;
+      // Lights change for an ambulance, but not for ever: cars waiting in the middle need the lights to change to get out of its way.
+      if (sig.phase === rush && sig.stage === "green" && sig.timer < Math.max(green, 20)) return;
       if (sig.stage === "green") return this.setStage(j, "amber");
       if (sig.stage === "red" && sig.timer >= ALL_RED) {
         sig.phase = rush;
+        return this.setStage(j, "green");
+      }
+    }
+    // A tram on its way in gets a green light sooner, or keeps the one it has a little longer.
+    if (this.transit.trams) {
+      const tram = sig.phases.findIndex((p) => p.some((a) => j.arms[a].in!.lanes.some((l) => l.cars.some((c) => c.spec.kind === "tram" && !c.run?.until && l.len - c.s < 50))));
+      if (tram >= 0 && tram === sig.phase && sig.stage === "green" && sig.timer < green + 8) return;
+      if (tram >= 0 && tram !== sig.phase && sig.stage === "green" && sig.timer > 6) return this.setStage(j, "amber");
+      if (tram >= 0 && tram !== sig.phase && sig.stage === "red" && sig.timer >= ALL_RED) {
+        sig.phase = tram;
         return this.setStage(j, "green");
       }
     }
@@ -325,26 +361,51 @@ export class Simulation {
       const rate = ((g.gate.node.inflow ?? g.gate.type.inflow) * this.demand * (this.days ? busyAt(this.clock) * outFrom(g.gate.node.place, this.clock) : 1)) / 60;
       if (rate <= 0) {
         g.queue = 0;
+        g.going = [];
         continue;
       }
       g.due -= dt * rate;
       while (g.due <= 0) {
-        g.queue = Math.min(g.queue + 1, 200);
+        const dice = g.random ?? this.random;
+        if (this.transit.lines.length) {
+          // Choose where to go first: whoever is left without a bus still wants to get to the same place by car.
+          const dest = this.pickDest(g.gate.node.id, link);
+          if (!this.transit.takes(g, dest, dice, this.time) && g.queue < 200) {
+            g.queue++;
+            if (dest !== null) g.going.push(dest);
+          }
+        } else g.queue = Math.min(g.queue + 1, 200);
         // Bunched a little, like real traffic, but never wildly.
-        g.due += 0.35 - 0.65 * Math.log(1 - this.random() * 0.98);
+        g.due += 0.35 - 0.65 * Math.log(1 - (g.random ?? this.random)() * 0.98);
       }
       if (g.queue > 0 && this.cars.length < MAX_CARS && this.enter(g, link)) g.queue--;
     }
   }
 
-  private enter(g: GateState, link: Link, kind = this.pickKind()): boolean {
-    const dest = this.pickDest(g.gate.node.id, link);
-    g.cutOff = dest === null;
+  /** Sends out a bus or a tram. Returns false if there is no room for it yet. */
+  sendRun(run: Run, from: number, to: number): boolean {
+    const g = this.gates.find((o) => o.gate.node.id === from);
+    if (!g?.gate.enter || this.cars.length >= MAX_CARS) return false;
+    return this.enter(g, g.gate.enter, run.line.doc.kind, run, to);
+  }
+
+  /** Somebody has got where they were going. */
+  arrive(at: number): void {
+    this.reached.push(at);
+    if (this.reached.length > 60) this.reached.length = 0;
+    this.arrived++;
+    this.recent.push(this.time);
+  }
+
+  private enter(g: GateState, link: Link, kind = this.pickKind(), run: Run | null = null, end: number | null = null): boolean {
+    const first = run ? undefined : g.going.find((id) => this.routes.get(id)?.[link.idx]);
+    const dest = end ?? first ?? this.pickDest(g.gate.node.id, link);
+    if (!run) g.cutOff = dest === null;
     if (dest === null) {
       g.queue = 0;
       return false;
     }
-    const next = this.routes.get(dest)![link.idx]!.next;
+    const next = run ? (run.way.path[1] ?? null) : this.routes.get(dest)![link.idx]!.next;
     const good = this.lanesFor(link, next);
     let lane: Seg | null = null;
     let room = 0;
@@ -361,12 +422,13 @@ export class Simulation {
     const last = lane.cars[lane.cars.length - 1];
     const car: Vehicle = {
       id: this.nextId++, spec, colour: Math.floor(this.random() * 1000), mood: 0.92 + this.random() * 0.2,
-      seg: lane, s: 0.1, v: 0, a: 0, odo: 0.1, trail: [], plan: [], holds: [], link, next, dest, origin: g.gate.node.id, born: this.time,
-      slide: 0, ghost: null, laneWait: 1, wants: null, why: "", waiting: -1, stuck: 0, boxed: false, broken: 0, aside: 0, lean: 0,
+      seg: lane, s: 0.1, v: 0, a: 0, odo: 0.1, free: 0, trail: [], plan: [], holds: [], link, next, dest, origin: g.gate.node.id, born: this.time,
+      slide: 0, ghost: null, laneWait: 1, wants: null, why: "", waiting: -1, stuck: 0, boxed: false, broken: 0, aside: 0, lean: 0, run,
     };
     car.v = Math.min(this.paceOn(car, lane), last ? last.v + 3 : Infinity) * 0.9;
     this.cars.push(car);
     lane.cars.push(car);
+    if (first !== undefined) g.going.splice(0, g.going.indexOf(first) + 1);
     return true;
   }
 
@@ -411,7 +473,7 @@ export class Simulation {
         c.plan.push(seg);
       }
       if (seg.kind === "turn" && open && !c.holds.some((h) => h.turn === seg)) open = this.claim(c, seg, d);
-      if (seg.kind === "lane") target = this.routes.get(c.dest)?.[seg.link!.idx]?.next ?? null;
+      if (seg.kind === "lane") target = this.onward(c, seg.link!);
       d += seg.len;
       from = seg;
     }
@@ -426,7 +488,7 @@ export class Simulation {
     for (const o of from.outs) {
       if (!o.reach.has(target)) continue;
       let v = -o.to!.cars.length;
-      const after = o.to!.link ? this.routes.get(c.dest)?.[o.to!.link.idx]?.next : null;
+      const after = o.to!.link ? this.onward(c, o.to!.link) : null;
       if (after && o.to!.outs.some((t) => t.reach.has(after))) v += 6;
       if (v > score) {
         score = v;
@@ -470,7 +532,14 @@ export class Simulation {
       if (this.passes(c, ahead)) continue;
       if (!ahead.holds.some((h) => h.turn.from === lane) || ahead.broken > this.time) return no("queue");
     }
+    // Someone from this lane will be waiting in the middle, in the way. Claiming now would make the cars they are waiting for
+    // wait for this one, and nobody would ever move.
+    if (turn.beside.some((b) => b.other.holders.some((u) => u !== c && u.holds.some((h) => h.turn === b.other && h.pending.length && h.stop - u.spec.length < b.until)))) {
+      c.boxed = true;
+      return no("queue");
+    }
     const j = turn.junction!;
+    if (!j.signal && this.letsOut(c, turn)) return no("gap");
     if (j.shut && !(c.v > 2 && d < (c.v * c.v) / 9)) return no(j.rail ? "train" : "people");
     let amber = false;
     if (j.signal) {
@@ -540,6 +609,19 @@ export class Simulation {
       return eta >= (-c.v + Math.sqrt(c.v * c.v + 2 * a * go)) / a * nerve + margin * nerve;
     }
     return true;
+  }
+
+  /** When a side road has waited far too long, whoever would fill the space it needs holds back. The longer the wait, the longer they hold. */
+  private letsOut(c: Vehicle, turn: Seg): boolean {
+    const waited = (u: Vehicle) => (u.waiting < 0 ? 0 : this.time - u.waiting);
+    if (turn.from!.kind !== "lane" || waited(c) > 25) return false;
+    const round = turn.to!.kind === "ring";
+    for (const o of turn.junction!.turns) {
+      if (o === turn || o.from === turn.from || o.from!.kind !== "lane" || (round ? o.to!.kind !== "ring" : o.to !== turn.to)) continue;
+      const u = o.from!.cars[0];
+      if (u && u !== c && u.plan[0] === o && u.broken <= this.time && waited(u) > 45 && waited(c) < (waited(u) - 25) / 4 && !u.holds.some((h) => h.turn === o)) return true;
+    }
+    return false;
   }
 
   /** Too many cars going round already: letting more on would lock it up. */
@@ -675,9 +757,14 @@ export class Simulation {
   private accelFor(c: Vehicle): number {
     if (c.broken > this.time) return -4;
     if (c === this.wheel?.car) return this.pedals(c, this.wheel);
+    if (c.run?.until) return -4;
     const want = this.paceOn(c, c.seg);
     let a = this.idm(c, want, Infinity, 0);
     const see = (gap: number, v: number) => (a = Math.min(a, this.idm(c, want, gap, v)));
+    if (c.run) {
+      const gap = this.transit.gapTo(c);
+      if (gap !== null && gap > -4) see(Math.max(gap + GAP - 0.4, 0.1), 0);
+    }
     let here = c.seg.cars.indexOf(c);
     let found = false;
     while (here > 0 && this.passes(c, c.seg.cars[here - 1])) here--;
@@ -830,10 +917,12 @@ export class Simulation {
     const link = c.seg.link;
     c.wants = null;
     if (!link || link.lanes.length < 2 || c.ghost || c.aside > this.time || c.s < c.spec.length + 1 || c.broken > this.time) return;
-    if (c.holds.some((h) => h.turn.from === c.seg)) return;
-    const good = this.lanesFor(link, c.next);
+    if (c.holds.some((h) => h.turn.from === c.seg) || c.run?.until) return;
+    // A bus pulls in to the kerb for its stop, and only then gets ready to turn.
+    const stop = c.run && c.run.at === c.run.way.calls[c.run.call]?.at ? this.transit.gapTo(c) : null;
+    const good = stop !== null && stop > -4 ? [link.lanes[0]] : this.lanesFor(link, c.next);
     const right = !good.length || good.includes(c.seg);
-    const left = c.seg.len - c.s;
+    const left = stop ?? c.seg.len - c.s;
     if (!right) {
       let to = c.seg.lane;
       for (const g of good) if (to === c.seg.lane || Math.abs(g.lane - c.seg.lane) < Math.abs(to - c.seg.lane)) to = g.lane;
@@ -844,6 +933,7 @@ export class Simulation {
       c.wants = lane;
       const urgent = left < 30 + c.v * 2;
       if (this.canMove(c, lane, urgent ? 5 : 3)) this.slideInto(c, lane);
+      else if (stop !== null) return;
       else if (link.speed > 20 && left < 25 + c.v * 2.2) this.missTurn(c);
       else if (left < 6 && c.v < 0.5 && (c.stuck += 8 * DT) > 5) this.missTurn(c);
       return;
@@ -859,6 +949,14 @@ export class Simulation {
     if (!c.seg.outs.length) return;
     const [next] = c.seg.outs[Math.floor(this.random() * c.seg.outs.length)].reach;
     if (!next || next.road.closed) return;
+    if (c.run) {
+      // Goes round another way, and still makes its other stops.
+      const run = c.run;
+      if (!this.transit.again(c, next)) return void (c.run = run);
+      run.way = { path: [c.link, ...run.way.path], calls: run.way.calls.map((k) => ({ ...k, at: k.at + 1 })) };
+      Object.assign(c, { next, plan: [], wants: null });
+      return;
+    }
     if (!this.routes.get(c.dest)?.[next.idx]) c.dest = this.pickDest(c.origin, next) ?? c.dest;
     if (!this.routes.get(c.dest)?.[next.idx]) return;
     c.next = next;
@@ -959,6 +1057,7 @@ export class Simulation {
     c.v = v;
     c.s += step;
     c.odo += step;
+    c.free += step / this.paceOn(c, c.seg);
     c.laneWait -= dt;
     const over = c.aside > this.time && c.seg.kind === "lane" ? (c.spec.width > 2.3 ? 1.25 : 1) : c.spec.kind === "ambulance" && this.squeezing(c) ? -1.15 : 0;
     if (c.lean !== over) c.lean += Math.sign(over - c.lean) * Math.min(Math.abs(over - c.lean), (0.35 + Math.min(1.2, v * 0.2)) * dt);
@@ -1073,6 +1172,11 @@ export class Simulation {
 
   private leave(c: Vehicle): boolean {
     if (c === this.wheel?.car && this.wheel.again) return this.comeBack(c);
+    if (c.run) {
+      while (c.holds.length) this.release(c, 0);
+      this.transit.finish(c.run, this);
+      return false;
+    }
     this.reached.push(c.link.to);
     if (this.reached.length > 60) this.reached.length = 0;
     while (c.holds.length) this.release(c, 0);
@@ -1081,8 +1185,7 @@ export class Simulation {
     this.arrived++;
     this.recent.push(this.time);
     const took = this.time - c.born;
-    const ideal = c.odo / 15;
-    this.delay += (Math.max(0, took - ideal) - this.delay) * 0.03;
+    this.delay += (Math.max(0, took - c.free) - this.delay) * 0.03;
     return false;
   }
 
@@ -1135,6 +1238,7 @@ export class Simulation {
     c.wants = null;
     c.why = "";
     c.broken = 0;
+    c.run = null;
     this.wheel = { car: c, go: 0, turn: 0, over: 0, metres: 0, crashes: 0, reds: 0, again: false, guide: null, hit: null };
     if (c.seg.kind === "lane") this.steer(c);
   }
@@ -1375,21 +1479,43 @@ export class Simulation {
     let link: Link | null = c.next;
     for (let i = 0; link && i < 80; i++) {
       out.push(link);
-      link = this.routes.get(c.dest)?.[link.idx]?.next ?? null;
+      link = this.onward(c, link);
     }
     return out;
   }
 
-  /** Clears the roads and starts the clock again. */
-  reset(): void {
+  /** Clears the roads and starts the clock again. With a seed, the traffic that follows is always the same. */
+  reset(seed?: number): void {
     this.cars = [];
     this.wheel = null;
+    this.mischief = new Mischief();
+    this.trains = new Trains();
+    this.transit.clear();
+    this.ambulances = 0;
+    this.nextCall = 25;
+    this.reached.length = 0;
+    if (seed !== undefined) {
+      Object.assign(this, { nextId: 1, tick: 0, claims: 0 });
+      this.random = makeRandom(seed);
+      this.gates = [];
+      this.setGates();
+    }
+    for (const j of this.net.junctions.values()) {
+      j.shut = false;
+      if (j.signal) Object.assign(j.signal, { phase: 0, stage: "green", timer: 0, idle: 0 });
+      if (j.walk) Object.assign(j.walk, { stage: "open", timer: 8, due: 1, people: [] });
+    }
     for (const s of this.net.segs) {
       s.cars.length = 0;
+      s.tails.length = 0;
       s.holders.length = 0;
     }
-    for (const g of this.gates) g.queue = 0;
+    for (const g of this.gates) {
+      g.queue = 0;
+      g.going = [];
+    }
     for (const l of this.net.links) l.flow = 1;
+    this.routes = findRoutes(this.net);
     Object.assign(this, { arrived: 0, lost: 0, time: 0, flow: 1, delay: 0, recent: [] });
   }
 }
