@@ -103,6 +103,23 @@ export class Sound {
     o.stop(t + long);
   }
 
+  /** A note that changes pitch. */
+  private slide(from: number, to: number, loud: number, long: number, type: OscillatorType, cut: number, at = 0): void {
+    const ctx = this.ctx;
+    if (!ctx || this.quiet) return;
+    const t = ctx.currentTime + at;
+    const g = new GainNode(ctx, { gain: 0 });
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(loud, t + long * 0.15);
+    g.gain.linearRampToValueAtTime(0, t + long);
+    const o = new OscillatorNode(ctx, { type, frequency: from });
+    o.frequency.setValueAtTime(from, t);
+    o.frequency.exponentialRampToValueAtTime(to, t + long);
+    o.connect(new BiquadFilterNode(ctx, { type: "lowpass", frequency: cut })).connect(g).connect(this.out);
+    o.start(t);
+    o.stop(t + long);
+  }
+
   private burst(cut: number, loud: number, long: number): void {
     const ctx = this.ctx;
     if (!ctx || this.quiet) return;
@@ -129,6 +146,30 @@ export class Sound {
     for (const hz of [311, 370]) {
       this.ping(hz, 0.05, 0.6, "sawtooth");
       this.ping(hz, 0.05, 0.9, "sawtooth", 0.65);
+    }
+  }
+  /** A new week. */
+  week(): void {
+    [392, 523, 659].forEach((hz, i) => this.ping(hz, 0.09, 0.35, "triangle", i * 0.1));
+  }
+  coin(): void {
+    this.ping(1320, 0.018, 0.12);
+  }
+  cash(): void {
+    this.ping(988, 0.08, 0.12, "square");
+    this.ping(1319, 0.08, 0.4, "square", 0.09);
+  }
+  trouble(kind: "cows" | "ufo" | "tornado" | "meteor" | "rex" | "impact"): void {
+    if (kind === "cows") for (const at of [0, 0.7]) this.slide(at ? 175 : 150, at ? 120 : 105, 0.13, 0.75, "sawtooth", 420, at);
+    else if (kind === "ufo") for (let i = 0; i < 6; i++) this.slide(i % 2 ? 900 : 520, i % 2 ? 520 : 900, 0.05, 0.3, "sine", 4000, i * 0.28);
+    else if (kind === "tornado") this.burst(600, 0.5, 5);
+    else if (kind === "meteor") this.slide(1500, 180, 0.07, 1.5, "sine", 4000);
+    else if (kind === "impact") {
+      this.burst(260, 1, 1.6);
+      this.slide(90, 30, 0.4, 0.9, "sine", 400);
+    } else {
+      this.slide(210, 60, 0.22, 1.4, "sawtooth", 600);
+      this.burst(500, 0.4, 1.3);
     }
   }
   wrong(): void {

@@ -22,7 +22,7 @@ export function tally(m: MapDoc): Tally {
   for (const r of m.roads) {
     const len = roadPath(m, r).length;
     t.metres[r.type] = (t.metres[r.type] ?? 0) + len;
-    if (r.bridge) t.high += len * ROAD_TYPES[r.type].cost * (BRIDGE - 1);
+    if (r.bridge && r.type !== "rail") t.high += len * ROAD_TYPES[r.type].cost * (BRIDGE - 1);
     for (const id of [r.a, r.b]) meet.set(id, (meet.get(id) ?? 0) + 1);
   }
   for (const n of m.nodes) {
@@ -42,3 +42,20 @@ export function spent(before: Tally, m: MapDoc): number {
 }
 
 export const pounds = (k: number): string => (Math.abs(k) >= 1000 ? `£${(k / 1000).toFixed(k % 1000 ? 2 : 0).replace(/(\.\d)0$/, "$1")}m` : `£${k}k`);
+
+export interface Prices {
+  /** Multiplies the price of roads, and what a bridge costs on top. */
+  road: number;
+  bridge: number;
+  junction: number;
+}
+
+/** What every road on the map would cost today. Railways are not the player's. */
+export function price(m: MapDoc, at: Prices): number {
+  const t = tally(m);
+  let sum = t.high * at.road * at.bridge + (t.signals * LIGHTS + t.roundabout * ROUNDABOUT) * at.junction + t.crossing * CROSSING;
+  for (const [type, metres] of Object.entries(t.metres) as [RoadTypeId, number][]) if (type !== "rail") sum += metres * ROAD_TYPES[type].cost * at.road;
+  return sum;
+}
+
+export const railLength = (m: MapDoc): number => m.roads.filter((r) => r.type === "rail").reduce((sum, r) => sum + roadPath(m, r).length, 0);

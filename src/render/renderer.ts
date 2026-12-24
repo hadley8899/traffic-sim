@@ -3,8 +3,11 @@ import { curvePts, offsetPts, Path, type Pt } from "../model/geometry";
 import { ROAD_TYPES, roadHalfWidth, type RoadTypeId } from "../model/types";
 import type { Link, Network } from "../net/network";
 import type { Simulation } from "../sim/simulation";
+import type { Fare } from "../sim/taxi";
 import { drawBallast, drawGuards, drawPeople, drawRivers, drawSteel, drawTrains, drawWeather, drawZebras } from "./extras";
 import { drawCarLights, drawCars, drawLamps, drawSignals, type CarView } from "./cars";
+import { drawCraters, drawHerds, drawSkies, drawSleigh, festive } from "./chaos";
+import { drawBuildings, drawSights, drawWindows, lensOf } from "./city";
 import { drawGround, drawRoads, drawScenery, setSnow } from "./roads";
 import { makeScenery, type Scenery } from "./scenery";
 
@@ -32,7 +35,32 @@ export interface Ghost {
   lines: { type: RoadTypeId; bridge: boolean; pts: Pt[] }[];
 }
 
+/** Something that floats up and fades: `since` is when it began. */
+export interface Popup extends Pt {
+  text: string;
+  since: number;
+}
+
+/** A place in Boom Town, and how it feels. */
+export interface Beacon extends Pt {
+  id: number;
+  anger: number;
+  cut: boolean;
+  crowd: boolean;
+}
+
 export interface Overlay {
+  popups: Popup[];
+  beacons: Beacon[];
+  /** Milliseconds since the confetti went up. */
+  party: number;
+  /** The taxi's passenger, and the way to go. */
+  fare: Fare | null;
+  way: Link[] | null;
+  /** Keep buildings low, so the roads behind them can be seen. */
+  low: boolean;
+  /** Where trouble is about to strike. */
+  aim: Pt | null;
   chosen: Pick;
   hover: Pick;
   removing: boolean;
@@ -71,6 +99,8 @@ export class Renderer {
   width = 0;
   height = 0;
   private ratio = 1;
+  private rise = 1;
+  private shake = 0;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.g = canvas.getContext("2d", { alpha: false })!;
@@ -164,6 +194,14 @@ export class Renderer {
   draw(sim: Simulation, cam: Camera, o: Overlay, now: number): void {
     const { g } = this;
     const net = sim.net;
+    // The ground shakes for a moment when something lands.
+    const hit = sim.mischief.acts.reduce((m, a) => (a.kind === "meteor" && a.t > 1.6 && a.t < 2.4 ? Math.max(m, 2.4 - a.t) : a.kind === "rex" ? Math.max(m, 0.07) : m), 0);
+    if (hit && !still) {
+      this.shake++;
+      cam = { ...cam, x: cam.x + Math.sin(this.shake * 2.1) * hit * (9 / cam.zoom), y: cam.y + Math.cos(this.shake * 2.7) * hit * (9 / cam.zoom) };
+    }
+    this.rise += ((o.low ? 0.2 : 1) - this.rise) * 0.14;
+    if (Math.abs(this.rise - (o.low ? 0.2 : 1)) < 0.01) this.rise = o.low ? 0.2 : 1;
     this.refresh(net, cam, now, sim.weather === "snow");
     const scale = cam.zoom * this.ratio;
     const world = () => g.setTransform(scale, 0, 0, scale, this.canvas.width / 2 - cam.x * scale, this.canvas.height / 2 - cam.y * scale);
@@ -174,10 +212,13 @@ export class Renderer {
     this.lay(this.ground, cam);
     world();
     if (o.heat) this.heat(net, false, cam.zoom);
+    drawCraters(g, sim);
     this.marks(net, o, cam.zoom, sim);
+    if (o.way) this.route(o.way, cam.zoom, 0.55);
     drawCars(g, sim, false, cars);
     drawTrains(g, sim, false, o.since, cam.zoom, o.dark);
     drawPeople(g, net, now / 1000);
+    drawHerds(g, sim, now / 1000);
     drawGuards(g, net, cam.zoom, flash);
     drawSignals(g, sim, net, false, cam.zoom);
     const bridges = high(net);
@@ -189,6 +230,11 @@ export class Renderer {
       drawCars(g, sim, true, cars);
       drawSignals(g, sim, net, true, cam.zoom);
     }
+    const lens = lensOf(cam, this.width, this.height);
+    const scene = this.scene!;
+    drawBuildings(g, scene.buildings, lens, view, sim.weather === "snow", this.rise);
+    drawSights(g, scene.sights, lens, now / 1000);
+    drawSkies(g, sim, lens, now / 1000);
     if (sim.weather !== "dry") {
       g.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
       drawWeather(g, sim.weather, this.width, this.height, now / 1000);
@@ -204,6 +250,7 @@ export class Renderer {
       g.globalCompositeOperation = "lighter";
       g.globalAlpha = o.dark;
       drawLamps(g, this.lamps, view);
+      if (this.rise === 1 && cam.zoom > 0.6) drawWindows(g, scene.buildings, lens, view);
       g.globalAlpha = 1;
       if (cam.zoom > 0.7 && o.dark > 0.4) {
         drawCarLights(g, sim, false, cars);
@@ -213,10 +260,17 @@ export class Renderer {
       drawSignals(g, sim, net, false, cam.zoom);
       drawSignals(g, sim, net, true, cam.zoom);
     }
-    if (o.driving >= 0 && sim.wheel?.car.next) this.route([sim.wheel.car.next], cam.zoom);
+    if (!o.way && o.driving >= 0 && sim.wheel?.car.next) this.route([sim.wheel.car.next], cam.zoom);
     if (o.ghost) for (const l of o.ghost.lines) this.band(l.pts, l.type, l.bridge, o.ghost.ok, cam.zoom);
-    if (o.labels) this.labels(sim, cam);
+    if (o.fare) this.passenger(o.fare, cam.zoom, now / 1000);
+    if (o.aim) this.target(o.aim, cam.zoom, now / 1000);
+    if (o.labels) this.labels(sim, cam, o.beacons, now / 1000);
     this.draft(o, cam.zoom);
+    for (const p of o.popups) this.popup(p, now, cam.zoom);
+    g.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
+    if (o.beacons.length) this.pointers(o.beacons, cam, now / 1000);
+    if (festive && !still && o.driving < 0) drawSleigh(g, this.width, this.height, now / 1000);
+    if (o.party < 4200 && !still) this.confetti(o.party / 1000);
   }
 
   private heat(net: Network, bridge: boolean, zoom: number): void {
@@ -287,9 +341,9 @@ export class Renderer {
     }
   }
 
-  private route(links: Link[], zoom: number): void {
+  private route(links: Link[], zoom: number, strong = 0.75): void {
     const { g } = this;
-    g.strokeStyle = "rgba(255,210,63,.75)";
+    g.strokeStyle = `rgba(255,210,63,${strong})`;
     g.lineWidth = Math.max(1.6, 3 / zoom);
     g.setLineDash([6, 4]);
     let last: Pt | null = null;
@@ -303,6 +357,126 @@ export class Renderer {
     }
     g.stroke();
     g.setLineDash([]);
+  }
+
+  /** Someone on the pavement waving, or the place they want to be. */
+  private passenger(f: Fare, zoom: number, time: number): void {
+    const { g } = this;
+    const pulse = (time * 0.8) % 1;
+    g.strokeStyle = `rgba(255,210,63,${1 - pulse})`;
+    g.lineWidth = 3 / zoom;
+    g.beginPath();
+    g.arc(f.p.x, f.p.y, 3 + pulse * 11, 0, Math.PI * 2);
+    g.stroke();
+    if (!f.aboard) {
+      g.save();
+      g.translate(f.p.x, f.p.y);
+      g.scale(1.7, 1.7);
+      const wave = Math.sin(time * 9) * 0.5;
+      g.fillStyle = "#c2473d";
+      g.beginPath();
+      g.ellipse(0, 0, 0.9, 0.6, 0, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = "#c2473d";
+      g.lineWidth = 0.4;
+      g.beginPath();
+      g.moveTo(0.7, 0);
+      g.lineTo(1.5, -1 + wave);
+      g.stroke();
+      g.fillStyle = "#3a2a20";
+      g.beginPath();
+      g.arc(0, 0, 0.45, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    }
+    this.tag(f.p, f.aboard ? `Drop ${f.name} here` : f.name, "#1f2a24", zoom, 16 + Math.abs(Math.sin(time * 3)) * 5);
+  }
+
+  private target(p: Pt, zoom: number, time: number): void {
+    const { g } = this;
+    const r = Math.max(8, 16 / zoom);
+    g.strokeStyle = "#ff4438";
+    g.lineWidth = 3 / zoom;
+    g.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const t = time + (i * Math.PI) / 2;
+      g.moveTo(p.x + Math.cos(t) * r, p.y + Math.sin(t) * r);
+      g.arc(p.x, p.y, r, t, t + 1);
+    }
+    g.moveTo(p.x - r / 3, p.y);
+    g.lineTo(p.x + r / 3, p.y);
+    g.moveTo(p.x, p.y - r / 3);
+    g.lineTo(p.x, p.y + r / 3);
+    g.stroke();
+  }
+
+  private popup(p: Popup, now: number, zoom: number): void {
+    const { g } = this;
+    const t = (now - p.since) / 1600;
+    if (t < 0 || t > 1) return;
+    g.save();
+    g.translate(p.x, p.y);
+    g.scale(1 / zoom, 1 / zoom);
+    g.globalAlpha = Math.min(1, (1 - t) * 2);
+    g.font = "800 15px system-ui, sans-serif";
+    g.textAlign = "center";
+    g.lineWidth = 4;
+    g.lineJoin = "round";
+    g.strokeStyle = "#14351f";
+    g.strokeText(p.text, 0, -28 - t * 36);
+    g.fillStyle = "#ffe27a";
+    g.fillText(p.text, 0, -28 - t * 36);
+    g.restore();
+  }
+
+  /** Arrows round the edge of the screen towards places in trouble. */
+  private pointers(list: Beacon[], cam: Camera, time: number): void {
+    const { g, width: w, height: h } = this;
+    for (const b of list) {
+      if (b.anger < 0.25 && !b.cut) continue;
+      const x = (b.x - cam.x) * cam.zoom;
+      const y = (b.y - cam.y) * cam.zoom;
+      if (Math.abs(x) < w / 2 && Math.abs(y) < h / 2) continue;
+      const k = Math.min((w / 2 - 26) / Math.abs(x || 1), (h / 2 - 96) / Math.abs(y || 1));
+      g.save();
+      g.translate(w / 2 + x * k, h / 2 + y * k);
+      const size = 1 + Math.sin(time * 6) * 0.08;
+      g.scale(size, size);
+      g.fillStyle = b.anger > 0.5 ? "#d8322a" : "#d98200";
+      g.beginPath();
+      g.arc(0, 0, 15, 0, Math.PI * 2);
+      g.fill();
+      g.rotate(Math.atan2(y, x));
+      g.fillStyle = "#fff";
+      g.beginPath();
+      g.moveTo(9, 0);
+      g.lineTo(-5, -7);
+      g.lineTo(-5, 7);
+      g.fill();
+      g.restore();
+    }
+  }
+
+  private confetti(t: number): void {
+    const { g, width: w, height: h } = this;
+    const roll = (i: number, k: number) => {
+      const v = Math.sin(i * 91.7 + k * 47.3) * 43758.5453;
+      return v - Math.floor(v);
+    };
+    g.globalAlpha = Math.min(1, 4.2 - t);
+    for (let i = 0; i < 130; i++) {
+      const side = i % 2 ? 1 : -1;
+      const x = w / 2 - side * w * 0.5 + side * (roll(i, 1) * 0.85 + 0.1) * w * (1 - Math.exp(-t * 2.4));
+      const y = h * 0.75 - (roll(i, 2) * 0.75 + 0.35) * h * (1 - Math.exp(-t * 3.2)) + t * t * (45 + roll(i, 3) * 55);
+      g.save();
+      g.translate(x, y);
+      g.rotate(t * (3 + roll(i, 4) * 6) + i);
+      g.scale(1, Math.cos(t * 7 + i));
+      g.fillStyle = ["#ffd23f", "#e2483d", "#2f8fd8", "#2fae66", "#f4f1e6", "#a45ac8"][i % 6];
+      g.fillRect(-4, -3, 8, 6);
+      g.restore();
+    }
+    g.globalAlpha = 1;
   }
 
   /** The road being drawn. */
@@ -384,20 +558,41 @@ export class Renderer {
   }
 
   /** Road-sign labels where roads leave the map. */
-  private labels(sim: Simulation, cam: Camera): void {
+  private labels(sim: Simulation, cam: Camera, beacons: Beacon[], time: number): void {
     const { g } = this;
-    if (cam.zoom < 0.35) return;
+    if (cam.zoom < 0.35 && !beacons.length) return;
+    const moods = new Map(beacons.map((b) => [b.id, b]));
     const edge = this.viewOf(cam);
     for (const [i, s] of sim.gates.entries()) {
       const { node, type, enter } = s.gate;
+      const mood = moods.get(node.id);
+      // In Boom Town the player's own loose ends are only unfinished roads.
+      if (beacons.length && !mood) continue;
       if (node.x < edge.x0 || node.x > edge.x1 || node.y < edge.y0 || node.y > edge.y1) continue;
       const blue = type.mph === 70;
+      const upset = mood && (mood.anger > 0.02 || mood.cut);
+      if (upset) {
+        // A ring that fills up as they lose patience.
+        const pulse = mood.anger > 0.6 || mood.cut ? 1 + Math.sin(time * 7) * 0.05 : 1;
+        const r = (Math.max(30, Math.min(44, cam.zoom * 55)) / cam.zoom) * pulse;
+        g.lineWidth = 7 / cam.zoom;
+        g.strokeStyle = "rgba(255,255,255,.75)";
+        g.beginPath();
+        g.arc(node.x, node.y, r, 0, Math.PI * 2);
+        g.stroke();
+        g.strokeStyle = mood.anger > 0.5 ? "#d8322a" : "#e58a00";
+        g.beginPath();
+        g.arc(node.x, node.y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.02, mood.anger));
+        g.stroke();
+      }
       const name = node.name || `Road end ${i + 1}`;
       const jammed = s.queue > 2;
-      const sub = s.cutOff ? "No route from here" : jammed ? `${s.queue} waiting to get in` : enter ? `${Math.round((node.inflow ?? type.inflow) * sim.demand)} cars a min` : "";
+      const sub = mood?.cut ? "Needs a road" : mood?.crowd ? "Match day!" : mood && !jammed ? "" : s.cutOff ? "No route from here" : jammed ? `${s.queue} waiting to get in` : enter ? `${Math.round((node.inflow ?? type.inflow) * sim.demand)} cars a min` : "";
       g.save();
       g.translate(node.x, node.y);
-      g.scale(1 / cam.zoom, 1 / cam.zoom);
+      // Signs shrink a little when there is a whole town to fit in.
+      const size = Math.max(0.74, Math.min(1, cam.zoom / 0.8)) / cam.zoom;
+      g.scale(size, size);
       g.font = "700 13px system-ui, sans-serif";
       const w1 = g.measureText(name).width;
       g.font = "500 11px system-ui, sans-serif";
@@ -418,7 +613,7 @@ export class Renderer {
       g.font = "700 13px system-ui, sans-serif";
       g.fillText(name, 0, sub ? -6.5 : 0.5);
       if (sub) {
-        g.fillStyle = s.cutOff || jammed ? "#ffd84d" : "rgba(255,255,255,.88)";
+        g.fillStyle = s.cutOff || jammed || mood ? "#ffd84d" : "rgba(255,255,255,.88)";
         g.font = "500 11px system-ui, sans-serif";
         g.fillText(sub, 0, 9);
       }
@@ -426,6 +621,8 @@ export class Renderer {
     }
   }
 }
+
+const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const high = (net: Network): boolean => net.roads.some((r) => r.road.bridge) || net.rails.some((r) => r.road.bridge);
 

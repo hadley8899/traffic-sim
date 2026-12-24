@@ -1,7 +1,7 @@
 /** The rules of a challenge: what may not be changed, what it costs, and how it is marked. */
 import type { Challenge } from "../model/challenges";
-import { spent, tally } from "../model/cost";
-import { roadPath, roadsAt } from "../model/edit";
+import { railLength, spent, tally } from "../model/cost";
+import { roadsAt } from "../model/edit";
 import type { MapDoc } from "../model/types";
 import { buildNetwork } from "../net/network";
 import { findRoutes } from "../sim/routes";
@@ -13,8 +13,6 @@ export interface Trial {
   left: number;
   total: number;
 }
-
-const rails = (m: MapDoc) => m.roads.filter((r) => r.type === "rail").reduce((sum, r) => sum + roadPath(m, r).length, 0);
 
 /** Which road ends can be reached from which. */
 function journeys(m: MapDoc): Set<string> {
@@ -36,7 +34,7 @@ export class Rules {
     this.before = tally(start);
     this.fixed = start.nodes.filter((n) => n.crossing || roadsAt(start, n.id).length === 1).map((n) => ({ id: n.id, x: n.x, y: n.y, crossing: !!n.crossing }));
     this.trips = journeys(start);
-    this.railway = rails(start);
+    this.railway = railLength(start);
   }
 
   cost(m: MapDoc): number {
@@ -55,7 +53,7 @@ export class Rules {
       if (!n || !roadsAt(m, n.id).length) return "The road ends have to stay where they are.";
       if (Math.hypot(n.x - f.x, n.y - f.y) > 1) return f.crossing ? "That crossing has to stay where it is." : "The road ends have to stay where they are.";
     }
-    if (rails(m) < this.railway - 5) return "The railway has to stay.";
+    if (railLength(m) < this.railway - 5) return "The railway has to stay.";
     return "";
   }
 

@@ -1,9 +1,9 @@
-import { CircleHelp, FolderOpen, Link2, Maximize, Redo2, Save, Thermometer, Trophy, Undo2 } from "lucide-react";
+import { CircleHelp, FolderOpen, Link2, Maximize, Redo2, Save, Thermometer, Gamepad2, Undo2 } from "lucide-react";
 import { keep, toLink } from "../model/storage";
 import { Sky } from "./Sky";
 import { useGame } from "./useGame";
 
-export function TopBar({ onMaps, onChallenges, onHelp }: { onMaps: () => void; onChallenges: () => void; onHelp: () => void }) {
+export function TopBar({ onMaps, onPlay, onHelp }: { onMaps: () => void; onPlay: () => void; onHelp: () => void }) {
   const game = useGame();
   const share = async () => {
     const url = `${location.origin}${location.pathname}#m=${await toLink(game.map)}`;
@@ -19,15 +19,15 @@ export function TopBar({ onMaps, onChallenges, onHelp }: { onMaps: () => void; o
       <div className="card sign">
         <label>
           <span className="hidden">Name of this map</span>
-          <input type="text" value={game.map.name} maxLength={60} readOnly={!!game.rules} onChange={(e) => game.rename(e.target.value)} size={Math.max(8, Math.min(24, game.map.name.length))} />
+          <input type="text" value={game.map.name} maxLength={60} readOnly={!!game.rules || !!game.boom} onChange={(e) => game.rename(e.target.value)} size={Math.max(8, Math.min(24, game.map.name.length))} />
         </label>
       </div>
       <div className="card group">
         <button className="icon wide" onClick={onMaps}>
           <FolderOpen size={18} /> Maps
         </button>
-        <button className="icon wide" onClick={onChallenges}>
-          <Trophy size={18} /> Challenges
+        <button className="icon wide play-now" onClick={onPlay}>
+          <Gamepad2 size={18} /> Play
         </button>
         <button className="icon" aria-label="Save" title="Save this map" onClick={() => game.say(keep(game.map) ? `Saved “${game.map.name}”. Find it under Maps.` : "Your browser would not save it. Copy a link instead.")}>
           <Save size={18} />

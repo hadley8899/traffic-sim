@@ -2,6 +2,7 @@
 import { offsetPts, Path, toLeft, turnPts, type Pt } from "../model/geometry";
 import { LANE } from "../model/types";
 import type { Arm, Junction, Network, RoadShape } from "../net/network";
+import { drawYards } from "./city";
 import type { Scenery } from "./scenery";
 
 export const COLOURS = {
@@ -59,29 +60,20 @@ export function drawGround(g: Ctx, scene: Scenery, view: { x0: number; y0: numbe
   }
 }
 
-const ROOFS = ["#b4614a", "#a5563f", "#8d5f4d", "#6d7178", "#7d6a58", "#94503d", "#5f666f"];
 const LEAVES = ["#4f7f3c", "#5b8b42", "#46743a", "#699748"];
 
 export function drawScenery(g: Ctx, scene: Scenery, view: { x0: number; y0: number; x1: number; y1: number }, zoom: number): void {
   const seen = (p: Pt, r: number) => p.x + r > view.x0 && p.x - r < view.x1 && p.y + r > view.y0 && p.y - r < view.y1;
-  for (const h of scene.houses) {
-    if (!seen(h, 14)) continue;
+  drawYards(g, scene.sights);
+  g.fillStyle = "rgba(20,30,15,.26)";
+  for (const b of scene.buildings) {
+    if (!seen(b, 20)) continue;
+    // Taller things throw longer shadows.
+    const far = 0.8 + b.tall * 0.16;
     g.save();
-    g.translate(h.x, h.y);
-    g.rotate(h.h);
-    g.fillStyle = "rgba(20,30,15,.28)";
-    g.fillRect(-h.w / 2 + 1.4, -h.d / 2 + 1.6, h.w, h.d);
-    const roof = ROOFS[h.roof % ROOFS.length];
-    g.fillStyle = roof;
-    g.fillRect(-h.w / 2, -h.d / 2, h.w, h.d);
-    g.fillStyle = "rgba(255,255,255,.13)";
-    g.fillRect(-h.w / 2, -h.d / 2, h.w, h.d / 2);
-    g.fillStyle = "rgba(0,0,0,.2)";
-    g.fillRect(-h.w / 2, -0.15, h.w, 0.3);
-    if (zoom > 1.5) {
-      g.fillStyle = "#d9d3c5";
-      g.fillRect(h.w * 0.22, -h.d * 0.3, 1.2, 1.2);
-    }
+    g.translate(b.x + far, b.y + far);
+    g.rotate(b.h);
+    g.fillRect(-b.w / 2, -b.d / 2, b.w, b.d);
     g.restore();
   }
   // Shadows first, so no tree's shadow falls on another's leaves.

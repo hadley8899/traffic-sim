@@ -1,5 +1,5 @@
 /** Saving, loading and sharing maps. Anything read back is checked before it is used. */
-import { ROAD_TYPES, type MapDoc, type NodeDoc, type River, type RoadDoc } from "./types";
+import { MARKS, ROAD_TYPES, type Mark, type MapDoc, type NodeDoc, type River, type RoadDoc } from "./types";
 
 const num = (v: unknown, min: number, max: number): number | undefined =>
   typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : undefined;
@@ -31,6 +31,7 @@ export function readMap(data: unknown): MapDoc | null {
     if (typeof raw.solo === "boolean") n.solo = raw.solo;
     if (typeof raw.smart === "boolean") n.smart = raw.smart;
     if (raw.place === "homes" || raw.place === "work") n.place = raw.place;
+    if (MARKS.includes(raw.mark as Mark)) n.mark = raw.mark as Mark;
     n.trains = num(raw.trains, 0, 120);
     if (raw.crossing === true) n.crossing = true;
     if (raw.lanes && typeof raw.lanes === "object") {
@@ -127,6 +128,33 @@ export const winStars = (id: string, stars: number): boolean => write("traffic.s
 /** Roads built so far in a challenge. */
 export const loadWork = (id: string): MapDoc | null => readMap(read(`traffic.work.${id}`));
 export const saveWork = (id: string, m: MapDoc): boolean => write(`traffic.work.${id}`, m);
+
+/** A game of Boom Town in progress. The game checks what is in it before using it. */
+export const loadRun = (): { state: unknown; map: MapDoc } | null => {
+  const run = read("traffic.boom.run") as { state?: unknown; map?: unknown } | null;
+  const map = readMap(run?.map);
+  return run && map ? { state: run.state, map } : null;
+};
+export const saveRun = (state: unknown, map: MapDoc): boolean => write("traffic.boom.run", { state, map });
+export const endRun = (): boolean => write("traffic.boom.run", null);
+
+/** Best scores in the games, by name. */
+export const record = (game: string): number => {
+  const all = read("traffic.records") as Record<string, number> | null;
+  return typeof all?.[game] === "number" ? all[game] : 0;
+};
+/** Keeps a score if it beats the last one, and says whether it did. */
+export const setRecord = (game: string, score: number): boolean => {
+  if (score <= record(game)) return false;
+  write("traffic.records", { ...(read("traffic.records") as object | null), [game]: score });
+  return true;
+};
+
+export const badgesWon = (): string[] => {
+  const all = read("traffic.badges");
+  return Array.isArray(all) ? all.filter((b): b is string => typeof b === "string") : [];
+};
+export const winBadge = (id: string): boolean => write("traffic.badges", [...badgesWon().filter((b) => b !== id), id]);
 
 /** Shortens the map so it fits in a link. */
 export async function toLink(m: MapDoc): Promise<string> {

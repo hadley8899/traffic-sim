@@ -18,13 +18,13 @@ export function Stars({ n, big = false }: { n: number; big?: boolean }) {
   );
 }
 
-export function ChallengeList({ onClose }: { onClose: () => void }) {
+export function Challenges({ onClose }: { onClose: () => void }) {
   const game = useGame();
   const won = starsWon();
   const list = useMemo(() => CHALLENGES.map((c) => ({ c, map: c.make() })), []);
   const total = CHALLENGES.reduce((n, c) => n + (won[c.id] ?? 0), 0);
   return (
-    <Dialog title="Challenges" onClose={onClose}>
+    <>
       <p>
         Each town has a problem and a budget. Fix the roads, then run the trial to see how many stars you get. You have {total} of {CHALLENGES.length * 3} stars. Your own map is kept safe while you play.
       </p>
@@ -45,7 +45,7 @@ export function ChallengeList({ onClose }: { onClose: () => void }) {
           </li>
         ))}
       </ul>
-    </Dialog>
+    </>
   );
 }
 
@@ -124,7 +124,7 @@ export function ChallengeCard({ c }: { c: Challenge }) {
           <RotateCcw size={16} /> {sure ? "Sure?" : <span>Reset</span>}
         </button>
       </div>
-      <button className="button leave" aria-label="Back to my map" onClick={() => game.leaveChallenge()}>
+      <button className="button leave" aria-label="Back to my map" onClick={() => game.goHome()}>
         <LogOut size={16} /> <span>Back to my map</span>
       </button>
     </section>

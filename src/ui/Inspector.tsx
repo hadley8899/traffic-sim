@@ -1,7 +1,7 @@
 import { ArrowLeftRight, Building2, CarFront, CircleDot, Construction, Crosshair, Footprints, House, RefreshCw, Shuffle, Trash2, TrafficCone, TriangleAlert, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { nodeOf, roadOf, roadPath } from "../model/edit";
-import { ROAD_TYPES, type Control, type NodeDoc, type RoadTypeId } from "../model/types";
+import { MARKS, ROAD_TYPES, type Mark, type Control, type NodeDoc, type RoadTypeId } from "../model/types";
 import type { Track } from "../net/network";
 import { Lanes } from "./Lanes";
 import { useGame, useTicking } from "./useGame";
@@ -39,7 +39,7 @@ function TrainSlider({ track }: { track: Track }) {
   const game = useGame();
   const rate = Math.max(...track.ends.map((e) => e.trains ?? 40));
   const set = (v: number) => game.edit((m) => track.ends.forEach((e) => (nodeOf(m, e.id).trains = v)), `trains${track.id}`, false);
-  if (game.rules) return <p>{rate} trains an hour use this line.</p>;
+  if (game.rules || game.boom) return <p>{rate} trains an hour use this line.</p>;
   return <Slider label="Trains" value={rate} min={0} max={120} step={5} show={rate ? `${rate} an hour` : "None"} onChange={set} />;
 }
 
@@ -166,7 +166,7 @@ function GatePanel({ id }: { id: number }) {
   const set = (change: Partial<NodeDoc>, key: string) => game.setNode(id, change, key, false);
   const others = game.sim.gates.filter((g) => g.gate.node.id !== id && g.gate.exit);
   const rate = n.inflow ?? gate.type.inflow;
-  if (game.rules)
+  if (game.rules || game.boom)
     return (
       <Panel title={game.gateName(id)}>
         <p>{gate.enter && rate ? `${rate} cars a minute come in here.` : gate.exit && (n.pull ?? 1) > 0 ? "Traffic leaves here." : "Nobody uses this road end. Join it to something."}</p>
@@ -175,7 +175,7 @@ function GatePanel({ id }: { id: number }) {
             <b>{state.queue}</b> waiting to get in
           </p>
         )}
-        {!game.rules.owns(id) && (
+        {!(game.rules?.owns(id) ?? game.boom?.places.some((p) => p.id === id)) && (
           <button className="button danger" onClick={() => game.remove({ kind: "node", id })}>
             <Trash2 size={16} /> Remove this road
           </button>
@@ -202,6 +202,17 @@ function GatePanel({ id }: { id: number }) {
         ]}
         onChange={(v) => set({ place: v === "mixed" ? undefined : v }, "place")}
       />
+      <label className="field">
+        What stands here
+        <select value={n.mark ?? ""} onChange={(e) => game.setNode(id, { mark: (e.target.value || undefined) as Mark | undefined }, "mark")}>
+          <option value="">Nothing</option>
+          {MARKS.map((m) => (
+            <option key={m} value={m}>
+              {m[0].toUpperCase() + m.slice(1)}
+            </option>
+          ))}
+        </select>
+      </label>
       {n.place && <p>{n.place === "homes" ? "People leave in the morning and come back in the evening." : "People arrive in the morning and leave in the evening."}{!game.days && " Choose Real days under the sun button to see it."}</p>}
       {gate.enter && others.length > 1 && (
         <>
@@ -276,7 +287,7 @@ function RoadPanel({ id }: { id: number }) {
         </button>
       )}
       <Switch label="Bridge" hint="Crosses other roads without joining them" on={!!r.bridge} onChange={(v) => game.setRoad(id, { bridge: v })} />
-      {!game.rules && (
+      {!game.rules && !game.boom && (
         <>
           <Switch label="Closed" hint="Traffic finds another way" on={!!r.closed} onChange={(v) => game.setRoad(id, { closed: v })} />
           <Slider label="Speed limit" value={limit} min={10} max={80} step={10} show={`${limit} mph`} onChange={(v) => game.edit(() => (r.mph = v === type.mph ? undefined : v), `mph${id}`)} />
@@ -304,7 +315,7 @@ function RoadPanel({ id }: { id: number }) {
   );
 }
 
-const KINDS = { car: "Car", van: "Van", bus: "Bus", lorry: "Lorry", ambulance: "Ambulance" };
+const KINDS = { car: "Car", van: "Van", bus: "Bus", lorry: "Lorry", ambulance: "Ambulance", taxi: "Taxi" };
 
 function CarPanel() {
   const game = useGame();

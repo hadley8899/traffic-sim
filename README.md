@@ -5,6 +5,10 @@ Draw your own roads and see if the traffic can cope. Live at <https://traffic.rh
 - Draw streets, avenues, dual carriageways, motorways, slip roads, railways and bridges, straight or curved.
 - Cross two roads and you get a junction. Make it give way, traffic lights or a roundabout, and set
   which way each lane may go.
+- Play Boom Town: a new place turns up every week, trips earn money, and it ends when somebody loses patience. There
+  is also a town of the day, the same for everybody.
+- Drive a taxi: collect people, beat the clock and earn tips.
+- Send in cows, a UFO, a tornado, a meteor or Big Dave. Win badges for all sorts of things.
 - Win stars in eight challenges: a town with a problem, and a budget to fix it.
 - Drop in ready-made junctions, from a crossroads to a cloverleaf, or start from a made-up town.
 - Traffic comes in from every loose road end. Set how much, and where it goes.
@@ -36,7 +40,7 @@ It is React and TypeScript, built with Vite, and drawn on a plain canvas. There 
 | `src/net/` | Turns the map into lanes, turns, roundabouts and lights |
 | `src/sim/` | Drives the cars and trains, and moves the people and the clock |
 | `src/render/` | Draws the picture |
-| `src/app/` | The game: tools, undo, camera, the rules of a challenge, sound, mouse, touch and keys |
+| `src/app/` | The game: tools, undo, camera, the rules of a challenge, prizes, sound, mouse, touch and keys |
 | `src/ui/` | The toolbars and panels |
 
 Each layer only uses the ones above it. `model`, `net` and `sim` never touch the browser page, apart from
@@ -63,6 +67,18 @@ gives it back. Demolishing what was there at the start is free.
 
 Any change to how cars drive moves the scores. `winnable.test.ts` plays a known answer to every challenge and fails if
 three stars are out of reach, or if doing nothing wins one.
+
+## Boom Town, taxis and chaos
+
+- `src/sim/boom.ts` holds all of Boom Town: where places turn up, what they earn, how patient they are and the perks. It
+  only knows about the map and the simulation, so `boom.test.ts` plays it without a browser. The run is saved under
+  `traffic.boom.run`, never over the player's own map.
+- `src/sim/taxi.ts` picks passengers, keeps the clock and gives directions. A taxi follows its directions by itself unless
+  the player signals, and brakes for whatever is right in front.
+- `src/sim/mischief.ts` is the chaos. Cars that are carried off are taken out of the traffic and put back where there is
+  room, still going where they were going. It is off in challenges and in Boom Town.
+- `src/render/city.ts` draws buildings with height, leaning away from the middle of the screen. They sink while roads are
+  being drawn, so nothing is hidden.
 
 ## Tests
 

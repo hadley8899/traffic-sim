@@ -32,6 +32,29 @@ export function inWater(m: MapDoc, path: Path): boolean {
   });
 }
 
+/** Where a line reaches dry land on each side of any river, with space for a bridge to come down. */
+function banks(m: MapDoc, path: Path): Pt[] {
+  const out: Pt[] = [];
+  const add = (s: number) => {
+    if (s > MIN_ROAD && s < path.length - MIN_ROAD) out.push(path.at(s));
+  };
+  for (const r of m.rivers ?? []) {
+    const river = new Path(r.pts);
+    const wet = (s: number) => river.nearest(path.at(s)).d < r.width / 2 + 2;
+    let from = -1;
+    for (let s = 0; s <= path.length + 2; s += 2) {
+      const now = s <= path.length && wet(s);
+      if (now && from < 0) from = s;
+      if (!now && from >= 0) {
+        add(from - 8);
+        add(s + 6);
+        from = -1;
+      }
+    }
+  }
+  return out;
+}
+
 /** The curve's own parameter at a distance along the road. */
 function paramAt(m: MapDoc, r: RoadDoc, s: number): number {
   const path = roadPath(m, r);
@@ -81,11 +104,22 @@ export interface NewRoad {
   c?: Pt | null;
   type: RoadTypeId;
   bridge?: boolean;
+  /** Over a river, only bridge the water and its banks. */
+  banks?: boolean;
 }
 
 /** Draws a road, making a junction everywhere it crosses another at the same level. */
 export function addRoad(m: MapDoc, road: NewRoad): NodeDoc | null {
   if (dist(road.from, road.to) < MIN_ROAD) return null;
+  if (road.banks && !road.c && !road.bridge) {
+    const cuts = banks(m, new Path([road.from, road.to]));
+    if (cuts.length) {
+      let end: NodeDoc | null = null;
+      const pts = [road.from, ...cuts, road.to];
+      for (let i = 1; i < pts.length; i++) end = addRoad(m, { from: pts[i - 1], to: pts[i], type: road.type }) ?? end;
+      return end;
+    }
+  }
   const a = nodeAt(m, road.from);
   const b = nodeAt(m, road.to);
   if (a.id === b.id) return null;

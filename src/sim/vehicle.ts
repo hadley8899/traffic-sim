@@ -11,7 +11,7 @@ export interface Hold {
   stop: number;
 }
 
-export type Kind = "car" | "van" | "bus" | "lorry" | "ambulance";
+export type Kind = "car" | "van" | "bus" | "lorry" | "ambulance" | "taxi";
 
 export interface VehicleSpec {
   kind: Kind;
@@ -29,6 +29,7 @@ export const VEHICLES: Record<Kind, VehicleSpec> = {
   bus: { kind: "bus", length: 11, width: 2.5, accel: 1.1, pace: 0.85, share: 0.03 },
   lorry: { kind: "lorry", length: 12.5, width: 2.5, accel: 0.9, pace: 0.82, share: 0.07 },
   ambulance: { kind: "ambulance", length: 6, width: 2.1, accel: 2.4, pace: 1.35, share: 0 },
+  taxi: { kind: "taxi", length: 4.5, width: 1.9, accel: 2.4, pace: 1, share: 0 },
 };
 
 export interface Vehicle {

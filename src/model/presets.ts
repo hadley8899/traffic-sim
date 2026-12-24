@@ -53,9 +53,9 @@ function town(): MapDoc {
   d.at(P(0, 0), { control: "roundabout", radius: 26 });
   d.at(P(-170, 0), { control: "signals" }).at(P(170, 0), { control: "signals" });
   d.at(P(0, -140), { control: "signals" }).at(P(0, 140), { control: "signals" });
-  d.at(P(-420, 0), { name: "West Road", inflow: 11 }).at(P(420, 0), { name: "East Road", inflow: 11 });
-  d.at(P(0, -330), { name: "North Hill", inflow: 9 }).at(P(0, 330), { name: "Station", inflow: 9 });
-  d.at(P(-400, -260), { name: "Mill Lane", inflow: 4 }).at(P(400, 260), { name: "Retail park", inflow: 4 });
+  d.at(P(-420, 0), { name: "West Road", inflow: 11 }).at(P(420, 0), { name: "East Road", mark: "stadium", inflow: 11 });
+  d.at(P(0, -330), { name: "North Hill", mark: "castle", inflow: 9 }).at(P(0, 330), { name: "Station", inflow: 9 });
+  d.at(P(-400, -260), { name: "Mill Lane", mark: "farm", inflow: 4 }).at(P(400, 260), { name: "Retail park", mark: "offices", inflow: 4 });
   return d.map;
 }
 
@@ -123,10 +123,10 @@ export function millbrook(): MapDoc {
   d.road("rail", P(-560, 262), P(-190, 250), P(110, 262), P(620, 230));
   d.at(P(-190, -20), { control: "roundabout", radius: 22 }).at(P(110, -20), { control: "signals" }).at(P(110, 170), { control: "signals" });
   d.at(P(-190, 60), { crossing: true }).at(P(205, -20), { crossing: true });
-  d.at(P(-470, -20), { name: "West End", inflow: 10, place: "homes" }).at(P(500, -20), { name: "Business park", inflow: 10, place: "work" });
-  d.at(P(-190, -250), { name: "Hilltop", inflow: 5, place: "homes" }).at(P(-190, 330), { name: "Meadow Lane", inflow: 5, place: "homes" });
-  d.at(P(110, -330), { name: "City centre", inflow: 10, place: "work" }).at(P(110, 340), { name: "Docks", inflow: 8, place: "work" });
-  d.at(P(440, -250), { name: "Hospital", inflow: 4 });
+  d.at(P(-470, -20), { name: "West End", mark: "homes", inflow: 10, place: "homes" }).at(P(500, -20), { name: "Business park", mark: "offices", inflow: 10, place: "work" });
+  d.at(P(-190, -250), { name: "Hilltop", mark: "castle", inflow: 5, place: "homes" }).at(P(-190, 330), { name: "Meadow Lane", mark: "farm", inflow: 5, place: "homes" });
+  d.at(P(110, -330), { name: "City centre", mark: "stadium", inflow: 10, place: "work" }).at(P(110, 340), { name: "Docks", mark: "factory", inflow: 8, place: "work" });
+  d.at(P(440, -250), { name: "Hospital", mark: "hospital", inflow: 4 });
   d.at(P(-560, 262), { trains: 30 });
   return d.map;
 }

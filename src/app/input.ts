@@ -57,7 +57,7 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
       game.placeAt(w, touch);
       drew = true;
     }
-    press = { id: e.pointerId, at: p, last: p, moved: false, pan: pan || (game.tool === "select" && !hold) || game.tool === "bulldoze" || (game.tool === "stamp" && !touch), touch, hold, drew };
+    press = { id: e.pointerId, at: p, last: p, moved: false, pan: pan || (game.tool === "select" && !hold) || game.tool === "bulldoze" || ((game.tool === "stamp" || game.tool === "chaos") && !touch), touch, hold, drew };
     cursor();
   };
 
@@ -117,6 +117,11 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
         if (game.trial || game.ride) return;
         if (game.tool === "stamp") {
           game.stampAt(w);
+          if (was.touch) game.hoverAt(null);
+          return;
+        }
+        if (game.tool === "chaos") {
+          game.unleash(w);
           if (was.touch) game.hoverAt(null);
           return;
         }
@@ -193,6 +198,9 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
       case "delete":
       case "backspace":
         if (!onControl) game.remove(game.chosen);
+        break;
+      case "x":
+        if (!game.rules && !game.boom) game.setTool("chaos");
         break;
       case "v":
         game.setTool("select");

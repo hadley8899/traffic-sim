@@ -6,7 +6,8 @@ import { forget, listSaves } from "../model/storage";
 import { ROAD_TYPES, roadHalfWidth, type MapDoc } from "../model/types";
 import { useGame } from "./useGame";
 
-export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+/** `must` leaves out the ways to close it, for a choice that has to be made. */
+export function Dialog({ title, onClose, must = false, children }: { title: string; onClose: () => void; must?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current!;
@@ -18,9 +19,11 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
       <div className="sheet">
         <header>
           <h2>{title}</h2>
-          <button className="icon" aria-label="Close" onClick={onClose}>
-            <X size={20} />
-          </button>
+          {!must && (
+            <button className="icon" aria-label="Close" onClick={onClose}>
+              <X size={20} />
+            </button>
+          )}
         </header>
         {children}
       </div>
@@ -126,7 +129,7 @@ export function Help({ onClose }: { onClose: () => void }) {
           <b>See how good it is.</b> The rush hour test turns the traffic up until your roads cannot cope.
         </li>
         <li>
-          <b>Win stars.</b> Challenges give you a town with a problem and a budget to fix it.
+          <b>Then press Play.</b> Boom Town keeps growing until your roads give in, the taxi puts you against the clock, and challenges give you a problem and a budget.
         </li>
       </ol>
       <p>Drag an empty spot to move around, and scroll or pinch to zoom. Click any car to see where it is going. To move a junction, click it, then drag it.</p>
@@ -134,6 +137,9 @@ export function Help({ onClose }: { onClose: () => void }) {
       <ul className="how">
         <li>
           <b>Drive.</b> Click a car and choose Drive it. Up goes, down brakes, left and right change lane and signal for the next turn. Watch the lights: twelve points and you lose your licence.
+        </li>
+        <li>
+          <b>Cause chaos.</b> Choose Chaos and click the map to send in cows, a UFO, a tornado, a meteor or something bigger. Any car that gets carried off is put back.
         </li>
         <li>
           <b>Ready made.</b> Choose Add to drop in a whole motorway junction, a magic roundabout or a pedestrian crossing.
@@ -151,7 +157,7 @@ export function Help({ onClose }: { onClose: () => void }) {
       <h3>Keys</h3>
       <dl className="keys">
         {[
-          ["V", "Select"], ["R", "Draw roads"], ["B", "Bulldoze"], ["A", "Add something ready made"], ["[ and ]", "Turn it"], ["C", "Curved road"], ["G", "Bridge"], ["Space or P", "Pause"], ["1, 2, 3", "Speed"],
+          ["V", "Select"], ["R", "Draw roads"], ["B", "Bulldoze"], ["A", "Add something ready made"], ["[ and ]", "Turn it"], ["X", "Chaos"], ["C", "Curved road"], ["G", "Bridge"], ["Space or P", "Pause"], ["1, 2, 3", "Speed"],
           ["H", "Show slow traffic"], ["N", "Night"], ["F", "Whole map"], ["Ctrl+Z", "Undo"], ["Delete", "Remove what is chosen"], ["Esc", "Stop or deselect"],
         ].map(([k, what]) => (
           <div key={k}>

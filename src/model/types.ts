@@ -40,6 +40,10 @@ export const roadHalfWidth = (t: RoadType): number =>
 
 export type Control = "priority" | "signals" | "roundabout";
 
+/** Something to see at the end of a road. */
+export const MARKS = ["homes", "offices", "stadium", "factory", "castle", "hospital", "farm", "funfair"] as const;
+export type Mark = (typeof MARKS)[number];
+
 export interface NodeDoc {
   id: number;
   x: number;
@@ -61,6 +65,8 @@ export interface NodeDoc {
   name?: string;
   /** Road end: who lives or works there, which sets when they travel. */
   place?: "homes" | "work";
+  /** Road end: what stands there. */
+  mark?: Mark;
   /** Railway end: trains an hour. */
   trains?: number;
   /** A pedestrian crossing, where exactly two roads meet. */

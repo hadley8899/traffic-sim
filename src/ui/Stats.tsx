@@ -3,6 +3,7 @@ import { bestScore } from "../model/storage";
 import { flowColour } from "../render/renderer";
 import { useGame, useTicking } from "./useGame";
 import { Slider } from "./bits";
+import { BoomCard } from "./BoomTown";
 import { ChallengeCard } from "./Challenges";
 import { Chart } from "./Chart";
 
@@ -14,6 +15,7 @@ export function Stats() {
   const s = game.sim.stats();
   const best = bestScore(game.map.name);
   if (game.ride) return null;
+  if (game.boom) return <BoomCard />;
   if (game.rules) return <ChallengeCard key={game.rules.challenge.id} c={game.rules.challenge} />;
   const empty = game.map.roads.length === 0;
   if (empty) return null;

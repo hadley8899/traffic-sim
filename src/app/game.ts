@@ -1,22 +1,26 @@
 /** Holds everything together: the map, the traffic, the tools and the camera. No React in here. */
+import { BADGES } from "../model/badges";
 import { CHALLENGES, TRIAL, type Challenge } from "../model/challenges";
 import { BRIDGE, pounds } from "../model/cost";
 import { addRoad, flipRoad, inWater, moveNode, nodeOf, removeNode, removeRoad, resettle, roadOf, roadPath, roadsAt, settle, splitRoad, JOIN, MIN_ROAD } from "../model/edit";
 import { clamp, curvePts, dist, Path, wrap, type Pt } from "../model/geometry";
 import { PRESETS } from "../model/presets";
 import { looseEnds, placeStamp, spin, stampLines, STAMPS } from "../model/stamps";
-import { bestScore, loadCurrent, loadWork, saveCurrent, saveWork, setBestScore, winStars } from "../model/storage";
+import { badgesWon, bestScore, endRun, loadCurrent, loadRun, loadWork, record, saveCurrent, saveRun, saveWork, setBestScore, setRecord, winBadge, winStars } from "../model/storage";
 import { ROAD_TYPES, type MapDoc, type NodeDoc, type RoadDoc, type RoadTypeId } from "../model/types";
 import { buildNetwork, type Network } from "../net/network";
-import { reachOf, Renderer, type Camera, type Draft, type Ghost, type Pick } from "../render/renderer";
+import { reachOf, Renderer, type Beacon, type Camera, type Draft, type Ghost, type Pick, type Popup } from "../render/renderer";
 import { carPose } from "../render/cars";
+import { Boom, DAYS, seedOf, today, WEEK } from "../sim/boom";
 import { darkness } from "../sim/clock";
+import { nearestRoad, type Trouble } from "../sim/mischief";
 import { DT, Simulation, type Weather, type Wheel } from "../sim/simulation";
+import { Taxi, type Way } from "../sim/taxi";
 import type { Vehicle } from "../sim/vehicle";
 import { Rules, type Trial } from "./play";
 import { Sound } from "./sound";
 
-export type Tool = "select" | "road" | "bulldoze" | "stamp";
+export type Tool = "select" | "road" | "bulldoze" | "stamp" | "chaos";
 
 /** The stamp that adds a pedestrian crossing instead of roads. */
 export const CROSSING = "crossing";
@@ -33,8 +37,11 @@ const MOMENTS = 120;
 
 /** Licence points. Twelve and you are off the road. */
 const POINTS = { red: 3, crash: 6 };
+/** Taxi drivers get off lightly, or no shift would last. */
+const TAXI = { red: 1, crash: 3 };
+const rate = (w: Wheel) => (w.again ? TAXI : POINTS);
 export const LIMIT = 12;
-export const pointsOf = (w: Wheel): number => w.reds * POINTS.red + w.crashes * POINTS.crash;
+export const pointsOf = (w: Wheel): number => w.reds * rate(w).red + w.crashes * rate(w).crash;
 
 export interface Test {
   running: boolean;
@@ -81,6 +88,30 @@ export class Game {
   // At the wheel
   ride: { wheel: Wheel; began: number; link: number } | null = null;
   rideOver: { metres: number; seconds: number; points: number; arrived: boolean } | null = null;
+
+  // Boom Town
+  boom: Boom | null = null;
+  boomOver: { place: string; week: number; trips: number; best: number; record: boolean; daily: string } | null = null;
+  private nextSave = 0;
+  private dragging = false;
+  /** Where the camera is heading by itself. */
+  private glide: Camera | null = null;
+
+  // Taxi
+  taxi: Taxi | null = null;
+  taxiOver: { money: number; fares: number; best: number; record: boolean; banned: boolean } | null = null;
+  private route: Way | null = null;
+  private nextRoute = 0;
+
+  // Chaos
+  trouble: Trouble = "cows";
+  private unleashed = new Set<Trouble>();
+
+  // Prizes
+  badges = badgesWon();
+  popups: Popup[] = [];
+  /** When the confetti went up. */
+  private party = -1e9;
 
   // Ready-made junctions
   stamp = STAMPS[0].id;
@@ -172,11 +203,13 @@ export class Game {
     if (this.rebuildDue) this.rebuild();
     if (this.trial) this.runTrial();
     else if (!this.paused) {
-      this.owed += passed * (this.ride ? 1 : this.speed);
+      this.owed += this.waiting ? 0 : passed * (this.ride ? 1 : this.speed);
       const began = performance.now();
       while (this.owed >= DT) {
         this.sim.step();
         this.owed -= DT;
+        if (this.boom && this.runBoom(this.boom)) break;
+        if (this.taxi) this.runTaxi(this.taxi);
         // On a slow machine, run slower instead of freezing.
         if (performance.now() - began > 24) this.owed = 0;
       }
@@ -185,6 +218,7 @@ export class Game {
     this.listen(now);
     this.noteFlow();
     this.runRide();
+    this.cheer();
     const car = this.car;
     if (this.chosen?.kind === "car" && !car) this.set({ chosen: null, follow: false });
     const watched = this.ride?.wheel.car ?? (this.follow ? car : null);
@@ -196,7 +230,25 @@ export class Game {
       this.cam.x += (p.x + Math.cos(p.h) * ahead - this.cam.x) * pull;
       this.cam.y += (p.y + Math.sin(p.h) * ahead - this.cam.y) * pull;
     }
+    if (this.glide && !watched) {
+      const { glide, cam } = this;
+      const ease = Math.min(1, passed * 4);
+      cam.x += (glide.x - cam.x) * ease;
+      cam.y += (glide.y - cam.y) * ease;
+      cam.zoom *= (glide.zoom / cam.zoom) ** ease;
+      if (Math.abs(glide.zoom / cam.zoom - 1) < 0.003 && dist(glide, cam) * cam.zoom < 1) {
+        cam.zoom = glide.zoom;
+        this.glide = null;
+      }
+    }
+    if (this.taxi && now > this.nextRoute) {
+      this.nextRoute = now + 200;
+      this.route = this.taxi.way();
+    }
+    this.popups = this.popups.filter((p) => now - p.since < 1600);
     this.renderer?.draw(this.sim, this.cam, {
+      popups: this.popups, beacons: this.beacons, party: now - this.party, fare: this.taxi?.fare ?? null, way: this.taxi ? (this.route?.links ?? []) : null,
+      low: this.tool !== "select" && this.tool !== "chaos", aim: this.aim,
       chosen: this.chosen, hover: this.hover, removing: this.tool === "bulldoze", drawing: this.tool === "road",
       draft: this.draft, snap: this.tool === "road" ? this.snap : null, handle: this.handle,
       heat: this.heat, dark: this.dark, since: this.since, labels: !this.ride, ghost: this.ghost, arm: this.arm, driving: this.ride?.wheel.car.id ?? -1,
@@ -209,6 +261,10 @@ export class Game {
 
   /** Puts the player's weather and so on into a new simulation. */
   private dress(sim: Simulation): Simulation {
+    if (this.boom) {
+      this.boom.dress(sim);
+      return sim;
+    }
     const calm = !!this.rules;
     sim.weather = calm ? "dry" : this.weather;
     sim.days = !calm && this.days;
@@ -231,9 +287,11 @@ export class Game {
     this.history = [];
     this.nextMoment = 0;
     const sim = this.dress(new Simulation(buildNetwork(map), (Math.random() * 1e9) | 0));
-    const until = performance.now() + 700;
+    const until = performance.now() + (this.boom && this.boom.time < 1 ? 0 : 700);
     for (let i = 0; i < WARM_UP / DT && performance.now() < until; i++) sim.step();
     sim.happened.length = 0;
+    sim.reached.length = 0;
+    if (this.boom) this.boom.dress(sim);
     return sim;
   }
 
@@ -261,12 +319,16 @@ export class Game {
 
   /** Puts back a change that the challenge does not allow. */
   private refused(): boolean {
-    const why = this.rules?.broken(this.map);
+    const { boom } = this;
+    const why = boom ? boom.broken(this.map, (JSON.parse(this.past[this.past.length - 1]) as MapDoc).nodes) : this.rules?.broken(this.map);
     if (!why) {
       this.rules?.tidy(this.map);
+      boom?.tidy(this.map);
+      boom?.settleUp(this.map);
       return false;
     }
     this.map = JSON.parse(this.past.pop()!) as MapDoc;
+    boom?.settleUp(this.map);
     this.lastEdit.key = "";
     this.rebuild();
     this.checkChosen();
@@ -301,9 +363,17 @@ export class Game {
     if (this.trial) return;
     const doc = from.pop();
     if (!doc) return;
+    const next = JSON.parse(doc) as MapDoc;
+    const why = this.boom?.broken(next, this.map.nodes);
+    if (why) {
+      from.push(doc);
+      this.sound.wrong();
+      return this.say(why);
+    }
+    this.boom?.settleUp(next);
     this.edited = true;
     to.push(JSON.stringify(this.map));
-    this.map = JSON.parse(doc) as MapDoc;
+    this.map = next;
     this.lastEdit.key = "";
     this.cancelDraft();
     this.rebuild();
@@ -314,11 +384,16 @@ export class Game {
 
   private store(): void {
     clearTimeout(this.saveTimer);
-    const work = this.rules?.challenge.id;
     this.saveTimer = window.setTimeout(() => {
-      const failed = !(work ? saveWork(work, this.map) : saveCurrent(this.map));
+      const failed = !this.save();
       if (failed !== this.unsaved) this.set({ unsaved: failed });
     }, 300);
+  }
+
+  /** Each kind of game keeps its map in its own place. */
+  private save(): boolean {
+    if (this.boom) return this.boom.over ? true : saveRun(this.boom.save(), this.map);
+    return this.rules ? saveWork(this.rules.challenge.id, this.map) : saveCurrent(this.map);
   }
 
   private checkChosen(): void {
@@ -327,15 +402,21 @@ export class Game {
     this.hover = null;
   }
 
-  /** Opens a map to play with freely, or as a challenge. */
-  open(map: MapDoc, challenge: Challenge | null = null): void {
+  /** Opens a map to play with freely, as a challenge, or in Boom Town. */
+  open(map: MapDoc, challenge: Challenge | null = null, boom: Boom | null = null): void {
     this.flush();
     this.stopTest(false);
     this.trial = null;
     this.verdict = null;
     this.ride = null;
     this.rideOver = null;
+    this.taxi = null;
+    this.taxiOver = null;
+    this.boom = boom;
+    this.boomOver = null;
+    this.popups = [];
     this.arm = null;
+    if (this.tool === "chaos") this.tool = "select";
     this.rules = challenge ? new Rules(challenge) : null;
     this.speed = 1;
     this.paused = false;
@@ -348,6 +429,7 @@ export class Game {
     this.follow = false;
     this.result = null;
     this.cancelDraft();
+    if (boom && this.roadType === "rail") this.roadType = "street";
     this.tool = map.roads.length ? "select" : "road";
     this.fit();
     this.store();
@@ -357,8 +439,7 @@ export class Game {
   /** Saves now rather than in a moment, before moving to another map. */
   private flush(): void {
     clearTimeout(this.saveTimer);
-    if (this.rules) saveWork(this.rules.challenge.id, this.map);
-    else saveCurrent(this.map);
+    this.save();
   }
 
   // --- Challenges ---------------------------------------------------------
@@ -368,8 +449,8 @@ export class Game {
     this.open(work && !new Rules(c).broken(work) ? work : c.make(), c);
   }
 
-  leaveChallenge(): void {
-    // The map from before is still in storage: challenges are kept apart from it.
+  /** Back to the player's own map. It is still in storage: the games are kept apart from it. */
+  goHome(): void {
     this.flush();
     const back = loadCurrent() ?? PRESETS[0].make();
     this.open(back);
@@ -423,7 +504,11 @@ export class Game {
     this.trial = null;
     this.verdict = { flow, stars, best: challenge.stars[Math.min(2, stars)] };
     if (stars) this.sound.star(stars);
-    else this.sound.wrong();
+    if (stars === 3) {
+      this.celebrate();
+      this.award("star");
+    }
+    if (!stars) this.sound.wrong();
     this.changed();
   }
 
@@ -437,13 +522,16 @@ export class Game {
   drive(c: Vehicle): void {
     this.stopTest(false);
     this.setTool("select");
+    this.taxi = null;
     this.sim.drive(c);
     this.ride = { wheel: this.sim.wheel!, began: this.sim.time, link: c.link.idx };
     this.rideOver = null;
     this.chosen = null;
     this.hover = null;
     this.paused = false;
-    this.cam.zoom = Math.max(5, this.cam.zoom);
+    const at = this.sim.poseOf(c, 0);
+    this.glide = null;
+    this.cam = { x: at.x, y: at.y, zoom: Math.max(5, this.cam.zoom) };
     this.changed();
   }
 
@@ -472,7 +560,19 @@ export class Game {
 
   private finishRide(arrived: boolean): void {
     const { wheel, began } = this.ride!;
-    this.rideOver = { metres: Math.round(wheel.metres), seconds: Math.round(this.sim.time - began), points: pointsOf(wheel), arrived };
+    const points = pointsOf(wheel);
+    if (points >= LIMIT) this.award("banned");
+    if (this.taxi) {
+      const { money, fares } = this.taxi;
+      const beat = setRecord("taxi", money);
+      this.taxiOver = { money, fares, best: record("taxi"), record: beat, banned: points >= LIMIT };
+      if (beat) this.celebrate();
+      this.taxi = null;
+      this.route = null;
+      this.ride = null;
+      return this.changed();
+    }
+    this.rideOver = { metres: Math.round(wheel.metres), seconds: Math.round(this.sim.time - began), points, arrived };
     this.ride = null;
     this.changed();
   }
@@ -481,6 +581,7 @@ export class Game {
     const r = this.ride;
     if (!r) return;
     if (this.sim.wheel !== r.wheel) return this.finishRide(!this.sim.cars.includes(r.wheel.car));
+    if (r.wheel.metres > 1000 && !pointsOf(r.wheel)) this.award("clean");
     const link = r.wheel.car.seg.link?.idx;
     if (link !== undefined && link !== r.link) {
       // Round the corner, so stop signalling.
@@ -500,10 +601,11 @@ export class Game {
     for (const h of sim.happened) {
       if (h === "crash") {
         sound.crash();
-        if (this.ride) this.say(`Crash! ${POINTS.crash} points on your licence.`);
+        if (this.ride) this.say(`Crash! ${rate(this.ride.wheel).crash} points on your licence.`);
       } else if (h === "red") {
         sound.wrong();
-        this.say(`That was red. ${POINTS.red} points on your licence.`);
+        const cost = this.ride ? rate(this.ride.wheel).red : POINTS.red;
+        this.say(`That was red. ${cost} ${cost === 1 ? "point" : "points"} on your licence.`);
       } else if (h === "train" && !this.trial && this.cam.zoom > 1) sound.horn();
     }
     sim.happened.length = 0;
@@ -537,6 +639,218 @@ export class Game {
     this.history.push({ flow: s.flow, trips: s.perMinute, edit: this.edited });
     this.edited = false;
     if (this.history.length > MOMENTS) this.history.shift();
+    if (s.perMinute >= 100 && !this.trial) this.award("busy");
+  }
+
+  // --- Boom Town ----------------------------------------------------------
+
+  /** Starts a new town, or today's, which is the same for everybody. */
+  startBoom(daily = false): void {
+    const day = daily ? today() : "";
+    const boom = new Boom(daily ? seedOf(day) : (Math.random() * 1e9) | 0, day);
+    this.open(boom.begin(), null, boom);
+    this.setTool("road");
+    this.roadType = "street";
+    this.bridge = false;
+    this.fit();
+    if (daily) this.award("daily");
+    this.say(boom.news[0]);
+  }
+
+  /** The town that was left half way through, if there is one. */
+  savedBoom(): { boom: Boom; map: MapDoc } | null {
+    const run = loadRun();
+    const boom = run && Boom.load(run.state, run.map);
+    return run && boom ? { boom, map: run.map } : null;
+  }
+
+  resumeBoom(): void {
+    const run = this.savedBoom();
+    if (!run) return this.startBoom();
+    this.open(run.map, null, run.boom);
+    this.paused = !run.boom.offer.length;
+    if (this.paused) this.say("Paused. Press Play when you are ready.");
+  }
+
+  /** Nothing moves while there is a choice to make. */
+  get waiting(): boolean {
+    return !!this.boom && (this.boom.offer.length > 0 || !!this.boom.over || this.dragging);
+  }
+
+  /** Returns true if time should stop for now. */
+  private runBoom(boom: Boom): boolean {
+    const grown = boom.step(this.sim, this.map);
+    if (boom.over) {
+      this.stopRide();
+      this.rideOver = null;
+      endRun();
+      const beat = setRecord(boom.daily ? `boom ${boom.daily}` : "boom", boom.trips);
+      this.boomOver = { place: boom.over, week: boom.week, trips: boom.trips, best: record(boom.daily ? `boom ${boom.daily}` : "boom"), record: beat, daily: boom.daily };
+      if (beat) this.celebrate();
+      this.sound.wrong();
+      this.chosen = null;
+      this.cancelDraft();
+      return true;
+    }
+    if (!grown) return false;
+    // The town has changed, so there is no going back to how it was.
+    this.past = [];
+    this.future = [];
+    this.rebuild();
+    this.cancelDraft();
+    this.store();
+    this.sound.week();
+    for (const n of [5, 10, 15]) if (boom.week >= n) this.award(`boom${n}`);
+    this.changed();
+    return true;
+  }
+
+  /** Takes a perk, and shows what is new. */
+  takePerk(id: string): void {
+    const { boom } = this;
+    if (!boom) return;
+    boom.take(id, this.sim, this.map);
+    this.past = [];
+    this.future = [];
+    this.sound.star(1);
+    const n = this.map.nodes.find((o) => o.id === boom.arrival);
+    if (n && !this.ride) {
+      const all = this.whole();
+      if (all && !this.onScreen(n, 110)) this.glide = { ...all, zoom: Math.min(all.zoom, this.cam.zoom) };
+    }
+    boom.arrival = null;
+    this.store();
+    if (boom.news.length) this.say(boom.news.join(" "));
+    this.changed();
+  }
+
+  get weekday(): string {
+    return this.boom ? DAYS[Math.min(6, Math.floor((this.boom.clock / WEEK) * 7))] : "";
+  }
+
+  /** Is this point on the screen, at least this many pixels from the edge? */
+  private onScreen(p: Pt, inset: number): boolean {
+    const r = this.renderer!;
+    return Math.abs(p.x - this.cam.x) * this.cam.zoom < r.width / 2 - inset && Math.abs(p.y - this.cam.y) * this.cam.zoom < r.height / 2 - inset;
+  }
+
+  /** Places that want something. */
+  private get beacons(): Beacon[] {
+    if (!this.boom) return [];
+    const at = new Map(this.map.nodes.map((n) => [n.id, n]));
+    return this.boom.places.flatMap((p) => {
+      const n = at.get(p.id);
+      return n ? [{ id: p.id, x: n.x, y: n.y, anger: p.anger, cut: !!p.cut, crowd: p.surge > this.boom!.time }] : [];
+    });
+  }
+
+  /** Slides the view over to a place. */
+  lookAt(id: number): void {
+    const n = this.map.nodes.find((o) => o.id === id);
+    if (n) this.glide = { x: n.x, y: n.y, zoom: Math.max(this.cam.zoom, 1.4) };
+  }
+
+  // --- Taxi ---------------------------------------------------------------
+
+  startTaxi(): void {
+    if (this.rules || this.boom) this.goHome();
+    this.paused = false;
+    const car = Taxi.pick(this.sim);
+    if (!car) return this.say("There is no car to use as a taxi. Add some roads and traffic first.");
+    this.drive(car);
+    this.sim.wheel!.again = true;
+    this.taxi = new Taxi(this.sim, car);
+    this.route = this.taxi.way();
+    this.taxiOver = null;
+    if (!this.taxi.fare) {
+      this.taxi = null;
+      this.stopRide();
+      this.rideOver = null;
+      return this.say("Taxis need two-way roads and a bit more of a town. Try another map.");
+    }
+    this.say(`${this.taxi.fare.name} needs a taxi. Follow the yellow line and stop beside them.`);
+  }
+
+  get way(): Way | null {
+    return this.route;
+  }
+
+  private runTaxi(taxi: Taxi): void {
+    const what = taxi.step();
+    if (!what) return;
+    this.nextRoute = 0;
+    if (what === "over") return this.stopRide();
+    if (what === "aboard") this.sound.place();
+    else {
+      this.sound.cash();
+      this.award("fare");
+      if (taxi.money >= 100) this.award("cabbie");
+      const p = carPose(this.sim, taxi.car, 0);
+      this.pop(p, taxi.news.split(" ")[0]);
+    }
+    this.say(taxi.news);
+  }
+
+  // --- Chaos and prizes ----------------------------------------------------
+
+  /** Where trouble would strike. */
+  private get aim(): Pt | null {
+    if (this.tool !== "chaos" || !this.pointer) return null;
+    const p = this.pointer;
+    if (this.trouble !== "cows") return p;
+    const road = nearestRoad(this.net, p);
+    return road && road.d < 60 ? road : null;
+  }
+
+  unleash(p: Pt): void {
+    const road = nearestRoad(this.net, p);
+    if (this.trouble === "cows" && (!road || road.d > 60)) return this.say("Cows need a road to cross.");
+    if (!this.sim.mischief.add(this.trouble, p, this.sim)) return this.say("That is quite enough for now.");
+    this.unleashed.add(this.trouble);
+    if (this.trouble === "cows") this.award("cows");
+    if (this.unleashed.size === 5) this.award("chaos");
+  }
+
+  private award(id: string): void {
+    if (this.badges.includes(id)) return;
+    this.badges = [...this.badges, id];
+    winBadge(id);
+    this.celebrate();
+    this.sound.star(2);
+    this.say(`Badge won: ${BADGES.find((b) => b.id === id)!.name}`);
+  }
+
+  private celebrate(): void {
+    this.party = performance.now();
+  }
+
+  private pop(p: Pt, text: string): void {
+    this.popups.push({ x: p.x, y: p.y, text, since: performance.now() });
+    if (this.popups.length > 24) this.popups.shift();
+  }
+
+  /** Money going up, and strange noises. */
+  private cheer(): void {
+    const { sim } = this;
+    if (this.boom && sim.reached.length) {
+      const fare = `+£${Math.round(this.boom.fare)}k`;
+      for (const id of sim.reached) {
+        const n = this.boom.places.some((p) => p.id === id) && this.map.nodes.find((o) => o.id === id);
+        if (n && this.onScreen(n, 0)) this.pop(n, fare);
+      }
+      this.sound.coin();
+      if (sim.time > this.nextSave || sim.time < this.nextSave - 20) {
+        this.nextSave = sim.time + 6;
+        this.store();
+      }
+    }
+    sim.reached.length = 0;
+    for (const h of sim.mischief.heard) this.sound.trouble(h);
+    sim.mischief.heard.length = 0;
+    for (const a of sim.mischief.acts) {
+      if (a.kind === "ufo" && a.t > 9 && a.to && !a.cargo.length) this.award("ufo");
+      if (a.cargo.length >= 5) this.award("storm");
+    }
   }
 
   // --- Ready-made junctions -----------------------------------------------
@@ -772,7 +1086,7 @@ export class Game {
       this.snap = null;
       return;
     }
-    if (this.ride || this.trial || this.tool === "stamp") {
+    if (this.ride || this.trial || this.tool === "stamp" || this.tool === "chaos") {
       this.hover = null;
       this.snap = null;
       return;
@@ -794,9 +1108,15 @@ export class Game {
     const from = this.bend ?? this.start;
     const angle = Math.round((Math.atan2(from.y - to.y, to.x - from.x) * 180) / Math.PI + 360) % 360;
     let price = "";
-    if (ok && this.rules) {
+    if (ok && (this.rules || this.boom)) {
       const path = new Path(curvePts(this.start, to, c));
-      price = ` · ${pounds(Math.round(path.length * ROAD_TYPES[this.roadType].cost * (this.bridge || inWater(this.map, path) ? BRIDGE : 1)))}`;
+      const each = ROAD_TYPES[this.roadType].cost;
+      if (this.boom) {
+        // Price it the way it will be built.
+        const m = JSON.parse(JSON.stringify(this.map)) as MapDoc;
+        addRoad(m, { from: this.start, to, c, type: this.roadType, bridge: this.bridge, banks: true });
+        price = ` · ${pounds(Math.max(0, this.boom.money - this.boom.balance(m)))}`;
+      } else price = ` · ${pounds(Math.round(path.length * each * (this.bridge || inWater(this.map, path) ? BRIDGE : 1)))}`;
     }
     return { type: this.roadType, from: this.start, to, c, bridge: this.bridge, ok, note: ok ? `${len} m · ${angle}°${price}` : "Too short" };
   }
@@ -820,7 +1140,7 @@ export class Game {
     let end: NodeDoc | null = null;
     const joined = this.map.nodes.some((n) => dist(n, at) < JOIN) || this.map.roads.some((r) => roadPath(this.map, r).nearest(at).d < JOIN);
     this.edit((m) => {
-      end = addRoad(m, { from, to: at, c, type: this.roadType, bridge: this.bridge });
+      end = addRoad(m, { from, to: at, c, type: this.roadType, bridge: this.bridge, banks: !!this.boom });
     });
     this.sound.place();
     // Carry on from the end, unless it has just joined something.
@@ -860,6 +1180,7 @@ export class Game {
     const road = this.chosen?.kind === "road" ? roadOf(this.map, this.chosen.id) : undefined;
     if (h && road && dist(h, p) < slack) {
       this.remember("");
+      this.dragging = true;
       return {
         move: (q) => {
           const a = nodeOf(this.map, road.a);
@@ -882,9 +1203,11 @@ export class Game {
     const id = node.id;
     // Only the middle of a big junction drags, and only once it has been chosen.
     if (this.chosen?.kind !== "node" || this.chosen.id !== id) return null;
+    if (this.boom?.places.some((o) => o.id === id)) return null;
     const from = nodeOf(this.map, id);
     const off = { x: from.x - p.x, y: from.y - p.y };
     this.remember("");
+    this.dragging = true;
     return {
       move: (q) => {
         const to = { x: q.x + off.x, y: q.y + off.y };
@@ -899,6 +1222,7 @@ export class Game {
   }
 
   private finishDrag(): void {
+    this.dragging = false;
     if (this.refused()) return;
     this.edited = true;
     this.rebuild();
@@ -917,11 +1241,13 @@ export class Game {
   pan(dx: number, dy: number): void {
     if (this.ride) return;
     this.follow = false;
+    this.glide = null;
     this.cam.x -= dx / this.cam.zoom;
     this.cam.y -= dy / this.cam.zoom;
   }
 
   zoomAt(x: number, y: number, by: number): void {
+    this.glide = null;
     const before = this.toWorld(x, y);
     this.cam.zoom = clamp(this.cam.zoom * by, 0.18, 14);
     const after = this.toWorld(x, y);
@@ -936,21 +1262,28 @@ export class Game {
 
   /** Shows the whole map, leaving room for the toolbars. */
   fit(): void {
-    const r = this.renderer;
-    if (!r) return;
     this.follow = false;
-    const { nodes } = this.map;
-    if (!nodes.length) {
-      this.cam = { x: 0, y: 0, zoom: 1.8 };
-      return;
-    }
+    this.glide = null;
+    this.cam = this.whole() ?? this.cam;
+  }
+
+  private whole(): Camera | null {
+    const r = this.renderer;
+    if (!r) return null;
+    // Leave room for whatever stands at the end of a road, but not for the ends of railways, which run off the map.
+    const rails = new Set(this.map.roads.filter((o) => o.type === "rail").flatMap((o) => [o.a, o.b]));
+    const nodes = this.map.nodes.filter((n) => !this.boom || !rails.has(n.id)).flatMap((n) => (n.mark ? [{ x: n.x - 45, y: n.y - 45 }, { x: n.x + 45, y: n.y + 45 }] : [n]));
+    if (!nodes.length) return { x: 0, y: 0, zoom: 1.8 };
     const xs = nodes.map((n) => n.x);
     const ys = nodes.map((n) => n.y);
     const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
     const small = r.width < 700;
-    const [top, foot, side] = small ? [130, 160, 58] : [84, 110, 60];
-    const zoom = clamp(Math.min((r.width - side * 2) / Math.max(120, x1 - x0), (r.height - top - foot) / Math.max(120, y1 - y0)), 0.3, 4);
-    this.cam = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 + (foot - top) / 2 / zoom, zoom };
+    // Leave room for the panels: numbers down the left, tools along the bottom, and road types above those in Boom Town.
+    const roads = this.boom && this.tool === "road";
+    const [top, foot, side] = small ? [130, roads ? 250 : 170, 40] : [84, roads ? 285 : 110, 50];
+    const left = small ? side : side + 190;
+    const zoom = clamp(Math.min((r.width - side - left) / Math.max(120, x1 - x0), (r.height - top - foot) / Math.max(120, y1 - y0)), 0.3, 4);
+    return { x: (x0 + x1) / 2 - (left - side) / 2 / zoom, y: (y0 + y1) / 2 + (foot - top) / 2 / zoom, zoom };
   }
 
   // --- Rush hour test -----------------------------------------------------
@@ -1010,4 +1343,4 @@ export class Game {
 }
 
 /** What the interface may set directly. */
-type Settings = globalThis.Pick<Game, "tool" | "roadType" | "curved" | "bridge" | "speed" | "paused" | "heat" | "night" | "chosen" | "follow" | "message" | "result" | "unsaved" | "stamp" | "verdict" | "rideOver" | "arm">;
+type Settings = globalThis.Pick<Game, "tool" | "roadType" | "curved" | "bridge" | "speed" | "paused" | "heat" | "night" | "chosen" | "follow" | "message" | "result" | "unsaved" | "stamp" | "verdict" | "rideOver" | "arm" | "trouble" | "taxiOver" | "boomOver">;

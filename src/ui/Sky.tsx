@@ -22,8 +22,9 @@ export function Sky() {
       document.removeEventListener("keydown", key);
     };
   }, [open]);
-  const { weather, days, night } = game;
-  const fixed = !!game.rules;
+  const { days, night } = game;
+  const { weather } = game.sim;
+  const fixed = !!game.rules || !!game.boom;
   const Icon = weather === "rain" ? CloudRain : weather === "snow" ? Snowflake : game.dark > 0.5 ? Moon : fixed || !days ? Sun : CloudSun;
   return (
     <div className="sky" ref={box}>
@@ -43,7 +44,7 @@ export function Sky() {
             onChange={(v) => game.sky({ night: v === "night", days: v === "days" })}
           />
           {fixed ? (
-            <p>Weather and rush hours are off in challenges, so that everyone gets the same traffic.</p>
+            <p>{game.boom ? "The weather looks after itself in Boom Town." : "Weather and rush hours are off in challenges, so that everyone gets the same traffic."}</p>
           ) : (
             <>
               {days && (

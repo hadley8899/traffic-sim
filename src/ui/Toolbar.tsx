@@ -1,15 +1,23 @@
-import { CirclePlus, Construction, MousePointer2, Pause, Play, RotateCw, Spline, Trash2, Waypoints } from "lucide-react";
+import { CirclePlus, Construction, Flame, Footprints, Orbit, Tornado, MousePointer2, Pause, Play, RotateCw, Spline, Trash2, Waypoints } from "lucide-react";
 import { CROSSING } from "../app/game";
 import { pounds } from "../model/cost";
 import { stampLines, STAMPS, type Stamp } from "../model/stamps";
+import type { Trouble } from "../sim/mischief";
 import { ROAD_TYPES, roadHalfWidth, type RoadTypeId } from "../model/types";
 import { RoadIcon } from "./RoadIcon";
-import { useGame } from "./useGame";
+import { useGame, useTicking } from "./useGame";
+import type { ReactNode } from "react";
 
 /** A bridge over a road, seen from the side. lucide has nothing close. */
 const BridgeIcon = () => (
   <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
     <path d="M2 9h20M5 9v9M19 9v9M5 17c1-7 13-7 14 0" />
+  </svg>
+);
+
+const CowIcon = () => (
+  <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M7 8C4 8 3 6 3 5M17 8c3 0 4-2 4-3M7 8c0-2 10-2 10 0v6c0 6-10 6-10 0zM9 10v.5M15 10v.5M9 17h6" />
   </svg>
 );
 
@@ -41,12 +49,21 @@ const ZebraIcon = () => (
   </svg>
 );
 
+const TROUBLES: { id: Trouble; name: string; icon: ReactNode; about: string }[] = [
+  { id: "cows", name: "Cows", icon: <CowIcon />, about: "Click a road. Everybody waits for them." },
+  { id: "ufo", name: "UFO", icon: <Orbit size={26} />, about: "Borrows a car, and puts it back somewhere else." },
+  { id: "tornado", name: "Tornado", icon: <Tornado size={26} />, about: "It likes traffic." },
+  { id: "meteor", name: "Meteor", icon: <Flame size={26} />, about: "Leaves a hole that takes a while to mend." },
+  { id: "rex", name: "Big Dave", icon: <Footprints size={26} />, about: "Mind his feet." },
+];
+
 export function Toolbar() {
   const game = useGame();
+  useTicking(game.boom ? 400 : 60000);
   const { tool, speed, paused } = game;
   if (game.ride || game.trial) return null;
-  const left = game.rules ? game.rules.challenge.money - game.rules.cost(game.map) : 0;
-  const purse = game.rules && <b className={left < 0 ? "purse over" : "purse"}>{left < 0 ? `${pounds(-left)} over` : `${pounds(left)} left`}</b>;
+  const left = game.boom ? Math.floor(game.boom.money) : game.rules ? game.rules.challenge.money - game.rules.cost(game.map) : 0;
+  const purse = (game.rules || game.boom) && <b className={left < 0 ? "purse over" : "purse"}>{left < 0 ? `${pounds(-left)} over` : `${pounds(left)} left`}</b>;
   return (
     <div className="dock">
       {tool === "stamp" && (
@@ -74,10 +91,25 @@ export function Toolbar() {
           </div>
         </div>
       )}
+      {tool === "chaos" && (
+        <div className="card roads chaos" role="group" aria-label="Trouble to cause">
+          <div className="road-types">
+            {TROUBLES.map((t) => (
+              <button key={t.id} aria-pressed={game.trouble === t.id} onClick={() => game.set({ trouble: t.id })}>
+                {t.icon}
+                {t.name}
+              </button>
+            ))}
+          </div>
+          <div className="road-options">
+            <p>{TROUBLES.find((t) => t.id === game.trouble)!.about}</p>
+          </div>
+        </div>
+      )}
       {tool === "road" && (
         <div className="card roads" role="group" aria-label="Kind of road">
           <div className="road-types">
-            {(Object.keys(ROAD_TYPES) as RoadTypeId[]).map((id) => (
+            {(Object.keys(ROAD_TYPES) as RoadTypeId[]).filter((id) => id !== "rail" || !game.boom).map((id) => (
               <button key={id} aria-pressed={game.roadType === id} onClick={() => game.set({ roadType: id })} title={ROAD_TYPES[id].about}>
                 <RoadIcon type={id} />
                 {ROAD_TYPES[id].name}
@@ -116,11 +148,20 @@ export function Toolbar() {
           <button className="tool danger" aria-pressed={tool === "bulldoze"} onClick={() => game.setTool("bulldoze")} title="Bulldoze (B)">
             {tool === "bulldoze" ? <Construction size={20} /> : <Trash2 size={20} />} Bulldoze
           </button>
+          {!game.rules && !game.boom && (
+            <button className="tool" aria-pressed={tool === "chaos"} onClick={() => game.setTool(tool === "chaos" ? "select" : "chaos")} title="Cause some trouble (X)">
+              <Tornado size={20} /> Chaos
+            </button>
+          )}
         </div>
         <i className="rule" />
         <div role="group" aria-label="Speed" className="speeds">
           <button className="tool" aria-pressed={paused} onClick={() => game.set({ paused: !paused })} title="Pause (P)">
             {paused ? <Play size={20} /> : <Pause size={20} />} {paused ? "Play" : "Pause"}
+          </button>
+          {/* On a phone there is only room for one button, which steps through them. */}
+          <button className="speed cycle" aria-label={`Speed: ${speed} times. Change it`} onClick={() => game.set({ speed: speed === 4 ? 1 : speed * 2, paused: false })}>
+            {speed}×
           </button>
           {[1, 2, 4].map((n) => (
             <button key={n} className="speed" aria-pressed={!paused && speed === n} aria-label={`${n} times speed`} onClick={() => game.set({ speed: n, paused: false })}>

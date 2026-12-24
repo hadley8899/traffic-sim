@@ -30,6 +30,9 @@ If `winnable.test.ts` fails afterwards, first ask whether the driving got worse.
 - A railway is a road of type `rail`. It is kept in `net.rails`, not `net.roads`, and a junction of only rails has no
   entry in `net.junctions`.
 - Challenge maps save under `traffic.work.<id>`. Never let one overwrite the player's own map in `traffic.map`.
+- Boom Town changes the map itself when a week ends, so `Game` clears undo then. Its money is worked out from the price of
+  the map before and after a change: call `settleUp` after every change that is allowed.
+- If you change what places earn or how patient they are, play it. A lazy player should last about ten weeks.
 - Sounds are made in `src/app/sound.ts`, with no audio files. They must stay quiet and start only after a click.
 
 ## Working here
