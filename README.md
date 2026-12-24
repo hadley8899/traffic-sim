@@ -101,7 +101,7 @@ up by their browser, and only a hash of it is stored, with the name they typed. 
 determined could make one up: the server only turns away impossible ones. Without the server, the game hides the board
 and works as before.
 
-To put a new version live, on the server:
+To put a new version live, on the server (from a normal login, so that `npm` is found):
 
 ```bash
 cd ~/projects/traffic-sim && git pull && npm ci && npm run build && systemctl --user restart traffic-scores
