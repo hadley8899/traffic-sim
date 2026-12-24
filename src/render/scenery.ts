@@ -87,6 +87,20 @@ export function makeScenery(net: Network): Scenery {
   }
   for (const j of net.junctions.values()) near.add(j.node.x, j.node.y, j.ring ? j.ring.outer + 3 : j.arms.length > 1 ? 14 : 4);
 
+  for (const s of net.rails) {
+    for (let d = 0; d <= s.full.length; d += 5) {
+      const p = s.full.at(d);
+      near.add(p.x, p.y, s.half + 1);
+    }
+  }
+  for (const r of net.doc.rivers ?? []) {
+    const path = new Path(r.pts);
+    for (let d = 0; d <= path.length; d += 7) {
+      const p = path.at(d);
+      near.add(p.x, p.y, r.width / 2 + 5);
+    }
+  }
+
   // Houses line the slower roads.
   const houses: House[] = [];
   for (const s of net.roads) {

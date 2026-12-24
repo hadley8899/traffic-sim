@@ -5,6 +5,8 @@ import type { Game } from "./game";
 /** Movement, in pixels, before a press counts as a drag. */
 const SLOP = 6;
 
+const WHEEL: Record<string, "go" | "stop" | "left" | "right"> = { arrowup: "go", w: "go", arrowdown: "stop", s: "stop", arrowleft: "left", a: "left", arrowright: "right", d: "right" };
+
 export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
   const touches = new Map<number, Pt>();
   let press: { id: number; at: Pt; last: Pt; moved: boolean; pan: boolean; touch: boolean; hold: ReturnType<Game["grab"]>; drew: boolean } | null = null;
@@ -25,6 +27,7 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
   };
 
   const down = (e: PointerEvent) => {
+    game.sound.wake();
     const p = at(e);
     (document.activeElement as HTMLElement | null)?.blur?.();
     try {
@@ -54,7 +57,7 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
       game.placeAt(w, touch);
       drew = true;
     }
-    press = { id: e.pointerId, at: p, last: p, moved: false, pan: pan || (game.tool === "select" && !hold) || game.tool === "bulldoze", touch, hold, drew };
+    press = { id: e.pointerId, at: p, last: p, moved: false, pan: pan || (game.tool === "select" && !hold) || game.tool === "bulldoze" || (game.tool === "stamp" && !touch), touch, hold, drew };
     cursor();
   };
 
@@ -99,6 +102,7 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
     } else if (was.moved) {
       if (was.hold) was.hold.drop();
       // Dragging out a road works as well as clicking each end.
+      else if (!was.pan && game.tool === "stamp") game.stampAt(w);
       else if (!was.pan && game.tool === "road" && game.start) {
         game.placeAt(w, was.touch);
         if (!game.bend) game.cancelDraft();
@@ -110,12 +114,19 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
       if (game.tool === "road") {
         if (!was.drew) game.placeAt(w, was.touch);
       } else {
+        if (game.trial || game.ride) return;
+        if (game.tool === "stamp") {
+          game.stampAt(w);
+          if (was.touch) game.hoverAt(null);
+          return;
+        }
         const hit = game.pickAt(w, was.touch);
         if (game.tool === "bulldoze") game.remove(hit);
         else game.choose(hit);
       }
     }
     if (was.touch) {
+      if (game.tool === "stamp") game.hoverAt(null);
       game.hover = null;
       if (!game.start) game.snap = null;
     }
@@ -141,6 +152,20 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
   const keydown = (e: KeyboardEvent) => {
     if (typing(e) || document.querySelector("dialog[open]")) return;
     const key = e.key.toLowerCase();
+    game.sound.wake();
+    if (game.ride && !e.metaKey && !e.ctrlKey) {
+      if (WHEEL[key]) {
+        e.preventDefault();
+        if (WHEEL[key] === "go" || WHEEL[key] === "stop") game.pedal(WHEEL[key] === "go" ? 1 : -1);
+        else if (!e.repeat) game.signal(WHEEL[key] === "left" ? -1 : 1);
+        return;
+      }
+      if (key === "escape") {
+        // Or the same key press would close the summary as it opens.
+        e.preventDefault();
+        return game.stopRide();
+      }
+    }
     if (e.metaKey || e.ctrlKey) {
       if (key === "z") {
         e.preventDefault();
@@ -172,6 +197,15 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
       case "v":
         game.setTool("select");
         break;
+      case "a":
+        game.setTool("stamp");
+        break;
+      case "[":
+        game.turnStamp(-Math.PI / 12);
+        break;
+      case "]":
+        game.turnStamp();
+        break;
       case "r":
         game.setTool("road");
         break;
@@ -197,7 +231,7 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
         game.set({ heat: !game.heat });
         break;
       case "n":
-        game.set({ night: !game.night });
+        game.sky({ night: !game.night, days: false });
         break;
       case "f":
         game.fit();
@@ -216,6 +250,8 @@ export function listen(canvas: HTMLCanvasElement, game: Game): () => void {
   };
   let dragged = false;
   const keyup = (e: KeyboardEvent) => {
+    const pedal = WHEEL[e.key.toLowerCase()];
+    if (pedal === "go" || pedal === "stop") game.pedal(0);
     if (e.key !== " " || !space) return;
     space = false;
     // Tapping space pauses. Holding it and dragging moves the map.

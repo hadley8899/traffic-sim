@@ -3,8 +3,9 @@ import { curvePts, offsetPts, Path, type Pt } from "../model/geometry";
 import { ROAD_TYPES, roadHalfWidth, type RoadTypeId } from "../model/types";
 import type { Link, Network } from "../net/network";
 import type { Simulation } from "../sim/simulation";
+import { drawBallast, drawGuards, drawPeople, drawRivers, drawSteel, drawTrains, drawWeather, drawZebras } from "./extras";
 import { drawCarLights, drawCars, drawLamps, drawSignals, type CarView } from "./cars";
-import { drawGround, drawRoads, drawScenery } from "./roads";
+import { drawGround, drawRoads, drawScenery, setSnow } from "./roads";
 import { makeScenery, type Scenery } from "./scenery";
 
 export interface Camera {
@@ -25,6 +26,12 @@ export interface Draft {
   note: string;
 }
 
+/** A ready-made junction about to be put down. */
+export interface Ghost {
+  ok: boolean;
+  lines: { type: RoadTypeId; bridge: boolean; pts: Pt[] }[];
+}
+
 export interface Overlay {
   chosen: Pick;
   hover: Pick;
@@ -34,7 +41,13 @@ export interface Overlay {
   snap: Pt | null;
   handle: Pt | null;
   heat: boolean;
-  night: boolean;
+  /** 0 by day, 1 at night. */
+  dark: number;
+  ghost: Ghost | null;
+  /** A road to point out while its lanes are being set. */
+  arm: number | null;
+  /** The car the player is driving, or -1. */
+  driving: number;
   /** Seconds since the last step of the simulation. */
   since: number;
   labels: boolean;
@@ -50,7 +63,7 @@ export class Renderer {
   private g: Ctx;
   private ground = document.createElement("canvas");
   private above = document.createElement("canvas");
-  private drawn: (Camera & { net: Network; w: number; h: number }) | null = null;
+  private drawn: (Camera & { net: Network; w: number; h: number; snow: boolean }) | null = null;
   private settled = 0;
   private scene: Scenery | null = null;
   private sceneFor: Network | null = null;
@@ -80,14 +93,14 @@ export class Renderer {
   }
 
   /** Redraws the still layers if the roads changed, or the view has moved too far from what was drawn. */
-  private refresh(net: Network, cam: Camera, now: number): void {
+  private refresh(net: Network, cam: Camera, now: number, snow: boolean): void {
     if (this.sceneFor !== net) {
       this.scene = makeScenery(net);
       this.lamps = placeLamps(net);
       this.sceneFor = net;
     }
     const d = this.drawn;
-    if (d && d.net === net) {
+    if (d && d.net === net && d.snow === snow) {
       const same = d.zoom === cam.zoom;
       const need = this.viewOf(cam);
       const have = this.viewOf(d, SPARE);
@@ -117,11 +130,24 @@ export class Renderer {
       g.setTransform(scale, 0, 0, scale, w / 2 - cam.x * scale, h / 2 - cam.y * scale);
       if (layer === this.ground) {
         drawGround(g, this.scene!, view);
+        setSnow(snow);
+        if (net.doc.rivers) drawRivers(g, net.doc.rivers);
         drawScenery(g, this.scene!, view, cam.zoom);
+        if (snow) {
+          g.fillStyle = "rgba(245,248,252,.62)";
+          g.fillRect(view.x0, view.y0, view.x1 - view.x0, view.y1 - view.y0);
+        }
+        drawBallast(g, net.rails, false);
         drawRoads(g, net, false);
-      } else if (net.roads.some((r) => r.road.bridge)) drawRoads(g, net, true);
+        drawZebras(g, net);
+        drawSteel(g, net, false);
+      } else if (high(net)) {
+        drawBallast(g, net.rails, true);
+        drawSteel(g, net, true);
+        drawRoads(g, net, true);
+      }
     }
-    this.drawn = { ...cam, net, w, h };
+    this.drawn = { ...cam, net, w, h, snow };
   }
   private lastZoom = 0;
 
@@ -138,35 +164,48 @@ export class Renderer {
   draw(sim: Simulation, cam: Camera, o: Overlay, now: number): void {
     const { g } = this;
     const net = sim.net;
-    this.refresh(net, cam, now);
+    this.refresh(net, cam, now, sim.weather === "snow");
     const scale = cam.zoom * this.ratio;
     const world = () => g.setTransform(scale, 0, 0, scale, this.canvas.width / 2 - cam.x * scale, this.canvas.height / 2 - cam.y * scale);
     const view = this.viewOf(cam);
-    const cars: CarView = { zoom: cam.zoom, since: o.since, time: now / 1000, view, chosen: o.chosen?.kind === "car" ? o.chosen.id : -1 };
+    const cars: CarView = { zoom: cam.zoom, since: o.since, time: now / 1000, view, chosen: o.driving >= 0 ? o.driving : o.chosen?.kind === "car" ? o.chosen.id : -1 };
+    const flash = (now / 1000) % 0.9 < 0.45;
 
     this.lay(this.ground, cam);
     world();
     if (o.heat) this.heat(net, false, cam.zoom);
     this.marks(net, o, cam.zoom, sim);
     drawCars(g, sim, false, cars);
+    drawTrains(g, sim, false, o.since, cam.zoom, o.dark);
+    drawPeople(g, net, now / 1000);
+    drawGuards(g, net, cam.zoom, flash);
     drawSignals(g, sim, net, false, cam.zoom);
-    const bridges = net.roads.some((r) => r.road.bridge);
+    const bridges = high(net);
     if (bridges) {
       this.lay(this.above, cam);
       world();
       if (o.heat) this.heat(net, true, cam.zoom);
+      drawTrains(g, sim, true, o.since, cam.zoom, o.dark);
       drawCars(g, sim, true, cars);
       drawSignals(g, sim, net, true, cam.zoom);
     }
-    if (o.night) {
+    if (sim.weather !== "dry") {
+      g.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
+      drawWeather(g, sim.weather, this.width, this.height, now / 1000);
+      world();
+    }
+    if (o.dark > 0.02) {
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.globalCompositeOperation = "multiply";
-      g.fillStyle = "#39466b";
+      const shade = (night: number) => Math.round(255 + (night - 255) * o.dark);
+      g.fillStyle = `rgb(${shade(57)},${shade(70)},${shade(107)})`;
       g.fillRect(0, 0, this.canvas.width, this.canvas.height);
       world();
       g.globalCompositeOperation = "lighter";
+      g.globalAlpha = o.dark;
       drawLamps(g, this.lamps, view);
-      if (cam.zoom > 0.7) {
+      g.globalAlpha = 1;
+      if (cam.zoom > 0.7 && o.dark > 0.4) {
         drawCarLights(g, sim, false, cars);
         if (bridges) drawCarLights(g, sim, true, cars);
       }
@@ -174,8 +213,10 @@ export class Renderer {
       drawSignals(g, sim, net, false, cam.zoom);
       drawSignals(g, sim, net, true, cam.zoom);
     }
-    this.draft(o, cam.zoom);
+    if (o.driving >= 0 && sim.wheel?.car.next) this.route([sim.wheel.car.next], cam.zoom);
+    if (o.ghost) for (const l of o.ghost.lines) this.band(l.pts, l.type, l.bridge, o.ghost.ok, cam.zoom);
     if (o.labels) this.labels(sim, cam);
+    this.draft(o, cam.zoom);
   }
 
   private heat(net: Network, bridge: boolean, zoom: number): void {
@@ -207,17 +248,18 @@ export class Renderer {
     const mark = (p: Pick, colour: string, fill: string) => {
       if (!p) return;
       if (p.kind === "road") {
-        const r = net.roads.find((s) => s.road.id === p.id);
-        if (!r || r.centre.length < 2) return;
-        const left = offsetPts(r.centre, r.half + 1);
-        const right = offsetPts(r.centre, -r.half - 1).reverse();
+        const r = [...net.roads, ...net.rails].find((s) => s.road.id === p.id);
+        const line = r && (r.type.id === "rail" ? r.full.pts : r.centre);
+        if (!r || !line || line.length < 2) return;
+        const left = offsetPts(line, r.half + 1);
+        const right = offsetPts(line, -r.half - 1).reverse();
         this.path([...left, ...right]);
         g.closePath();
       } else if (p.kind === "node") {
-        const j = net.junctions.get(p.id);
-        if (!j) return;
+        const n = net.doc.nodes.find((m) => m.id === p.id);
+        if (!n) return;
         g.beginPath();
-        g.arc(j.node.x, j.node.y, reachOf(net, p.id), 0, Math.PI * 2);
+        g.arc(n.x, n.y, reachOf(net, p.id), 0, Math.PI * 2);
       } else return;
       g.fillStyle = fill;
       g.fill();
@@ -227,6 +269,7 @@ export class Renderer {
     };
     if (o.hover && (o.hover.kind !== o.chosen?.kind || o.hover.id !== o.chosen.id))
       mark(o.hover, o.removing ? "#ff4438" : "rgba(255,255,255,.9)", o.removing ? "rgba(255,68,56,.35)" : "rgba(255,255,255,.12)");
+    if (o.arm !== null) mark({ kind: "road", id: o.arm }, "#ffd23f", "rgba(255,210,63,.3)");
     mark(o.chosen, "#ffd23f", "rgba(255,210,63,.16)");
     if (o.chosen?.kind === "car") {
       const c = sim.cars.find((v) => v.id === o.chosen!.id);
@@ -279,14 +322,7 @@ export class Renderer {
     const pts = curvePts(d.from, d.to, d.c);
     if (pts.length < 2) return;
     const type = ROAD_TYPES[d.type];
-    const half = roadHalfWidth(type);
-    this.path([...offsetPts(pts, half), ...offsetPts(pts, -half).reverse()]);
-    g.closePath();
-    g.fillStyle = d.ok ? (d.bridge ? "rgba(90,150,235,.55)" : "rgba(70,78,90,.6)") : "rgba(220,60,50,.5)";
-    g.fill();
-    g.strokeStyle = d.ok ? "#fff" : "#ffb3ab";
-    g.lineWidth = 2 / zoom;
-    g.stroke();
+    this.band(pts, d.type, d.bridge, d.ok, zoom);
     g.setLineDash([8 / zoom, 6 / zoom]);
     this.path(pts);
     g.stroke();
@@ -314,6 +350,19 @@ export class Renderer {
       g.fill();
     }
     this.tag(d.to, d.note, d.ok ? "#1f2a24" : "#b3261e", zoom, 26);
+  }
+
+  /** A see-through road, to show where one will go. */
+  private band(pts: Pt[], id: RoadTypeId, bridge: boolean, ok: boolean, zoom: number): void {
+    const { g } = this;
+    const half = roadHalfWidth(ROAD_TYPES[id]);
+    this.path([...offsetPts(pts, half), ...offsetPts(pts, -half).reverse()]);
+    g.closePath();
+    g.fillStyle = ok ? (bridge ? "rgba(90,150,235,.55)" : "rgba(70,78,90,.6)") : "rgba(220,60,50,.5)";
+    g.fill();
+    g.strokeStyle = ok ? "#fff" : "#ffb3ab";
+    g.lineWidth = 2 / zoom;
+    g.stroke();
   }
 
   private tag(p: Pt, text: string, fill: string, zoom: number, lift: number): void {
@@ -377,6 +426,8 @@ export class Renderer {
     }
   }
 }
+
+const high = (net: Network): boolean => net.roads.some((r) => r.road.bridge) || net.rails.some((r) => r.road.bridge);
 
 /** Green when moving, through amber, to red when stopped. */
 export function flowColour(flow: number): string {

@@ -11,7 +11,7 @@ export interface Hold {
   stop: number;
 }
 
-export type Kind = "car" | "van" | "bus" | "lorry";
+export type Kind = "car" | "van" | "bus" | "lorry" | "ambulance";
 
 export interface VehicleSpec {
   kind: Kind;
@@ -28,6 +28,7 @@ export const VEHICLES: Record<Kind, VehicleSpec> = {
   van: { kind: "van", length: 5.8, width: 2.1, accel: 1.7, pace: 0.97, share: 0.12 },
   bus: { kind: "bus", length: 11, width: 2.5, accel: 1.1, pace: 0.85, share: 0.03 },
   lorry: { kind: "lorry", length: 12.5, width: 2.5, accel: 0.9, pace: 0.82, share: 0.07 },
+  ambulance: { kind: "ambulance", length: 6, width: 2.1, accel: 2.4, pace: 1.35, share: 0 },
 };
 
 export interface Vehicle {
@@ -63,7 +64,7 @@ export interface Vehicle {
   /** The lane it is trying to get into, if any. */
   wants: Seg | null;
   /** What it is waiting for at a junction. */
-  why: "" | "light" | "gap" | "full" | "queue";
+  why: "" | "light" | "gap" | "full" | "queue" | "train" | "people";
   /** When it first stopped at the line, or -1. */
   waiting: number;
   stuck: number;
@@ -71,4 +72,8 @@ export interface Vehicle {
   boxed: boolean;
   /** Broken down until this time. */
   broken: number;
+  /** Pulled over until this time, to let an ambulance by. */
+  aside: number;
+  /** How far it has moved over within its lane, metres to the left. */
+  lean: number;
 }

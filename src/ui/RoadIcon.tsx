@@ -4,6 +4,16 @@ import { LANE, ROAD_TYPES, roadHalfWidth, type RoadTypeId } from "../model/types
 export function RoadIcon({ type }: { type: RoadTypeId }) {
   const t = ROAD_TYPES[type];
   const half = roadHalfWidth(t);
+  if (type === "rail")
+    return (
+      <svg viewBox="-17 -12 34 24" className="road-icon" aria-hidden>
+        <rect x={-5} y={-12} width={10} height={24} fill="#a39c90" />
+        {[-10, -6, -2, 2, 6, 10].map((y) => (
+          <rect key={y} x={-4} y={y - 0.8} width={8} height={1.6} fill="#5d4c3e" />
+        ))}
+        <path d="M-2.2-12V12M2.2-12V12" stroke="#e7eaec" strokeWidth="1.1" />
+      </svg>
+    );
   const lines: number[] = [];
   const base = t.back ? t.median / 2 : (-t.fwd * LANE) / 2;
   for (let i = 1; i < t.fwd; i++) lines.push(base + i * LANE);

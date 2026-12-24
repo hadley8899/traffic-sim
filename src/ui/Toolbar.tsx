@@ -1,5 +1,8 @@
-import { Construction, MousePointer2, Pause, Play, Spline, Trash2, Waypoints } from "lucide-react";
-import { ROAD_TYPES, type RoadTypeId } from "../model/types";
+import { CirclePlus, Construction, MousePointer2, Pause, Play, RotateCw, Spline, Trash2, Waypoints } from "lucide-react";
+import { CROSSING } from "../app/game";
+import { pounds } from "../model/cost";
+import { stampLines, STAMPS, type Stamp } from "../model/stamps";
+import { ROAD_TYPES, roadHalfWidth, type RoadTypeId } from "../model/types";
 import { RoadIcon } from "./RoadIcon";
 import { useGame } from "./useGame";
 
@@ -10,11 +13,67 @@ const BridgeIcon = () => (
   </svg>
 );
 
+const PIC = { width: 46, height: 34 };
+
+/** A small drawing of a ready-made junction. */
+function StampIcon({ s }: { s: Stamp }) {
+  const lines = stampLines(s, { x: 0, y: 0 }, 0);
+  const size = Math.max(...lines.flatMap((l) => l.pts.flatMap((p) => [Math.abs(p.x) * 0.74, Math.abs(p.y)]))) * 1.02;
+  return (
+    <svg viewBox={`${-size * 1.35} ${-size} ${size * 2.7} ${size * 2}`} {...PIC} aria-hidden>
+      {lines.map((l, i) => (
+        <path key={i} d={l.pts.map((p, k) => `${k ? "L" : "M"}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join("")} fill="none" stroke="#4b4f57" strokeWidth={Math.max(roadHalfWidth(ROAD_TYPES[l.type]) * 2, size / 13)} />
+      ))}
+      {s.nodes.filter((n) => n.change.control === "roundabout").map((n, i) => (
+        <circle key={i} cx={n.p.x} cy={n.p.y} r={n.change.radius} fill="#87aa62" stroke="#4b4f57" strokeWidth={size / 9} />
+      ))}
+      {s.id === "lights" && ["#ff4438", "#ffb01f", "#2fd16a"].map((c, i) => <circle key={c} cx={0} cy={(i - 1) * 13} r="5.5" fill={c} />)}
+    </svg>
+  );
+}
+
+const ZebraIcon = () => (
+  <svg viewBox="-23 -17 46 34" {...PIC} aria-hidden>
+    <rect x="-23" y="-9" width="46" height="18" fill="#4b4f57" />
+    {[-7, -3.5, 0, 3.5, 7].map((y) => (
+      <rect key={y} x="-5" y={y - 1} width="10" height="2" fill="#fff" />
+    ))}
+  </svg>
+);
+
 export function Toolbar() {
   const game = useGame();
   const { tool, speed, paused } = game;
+  if (game.ride || game.trial) return null;
+  const left = game.rules ? game.rules.challenge.money - game.rules.cost(game.map) : 0;
+  const purse = game.rules && <b className={left < 0 ? "purse over" : "purse"}>{left < 0 ? `${pounds(-left)} over` : `${pounds(left)} left`}</b>;
   return (
     <div className="dock">
+      {tool === "stamp" && (
+        <div className="card roads" role="group" aria-label="Ready-made junctions">
+          <div className="road-types">
+            {STAMPS.map((s) => (
+              <button key={s.id} aria-pressed={game.stamp === s.id} onClick={() => game.set({ stamp: s.id })} title={s.about}>
+                <StampIcon s={s} />
+                {s.name}
+              </button>
+            ))}
+            <button aria-pressed={game.stamp === CROSSING} onClick={() => game.set({ stamp: CROSSING })} title="People cross here, and traffic stops for them">
+              <ZebraIcon />
+              Pedestrian crossing
+            </button>
+          </div>
+          <div className="road-options">
+            {game.stamp !== CROSSING && (
+              <button onClick={() => game.turnStamp()} title="Turn it ([ and ])">
+                <RotateCw size={18} /> Turn
+              </button>
+            )}
+            {purse}
+            <p>{game.stamp === CROSSING ? "Click a street or an avenue." : "Click where it goes. It joins roads it touches."}</p>
+          </div>
+        </div>
+      )}
       {tool === "road" && (
         <div className="card roads" role="group" aria-label="Kind of road">
           <div className="road-types">
@@ -32,6 +91,7 @@ export function Toolbar() {
             <button aria-pressed={game.bridge} onClick={() => game.set({ bridge: !game.bridge })} title="Bridge: crosses other roads without joining them (G)">
               <BridgeIcon /> Bridge
             </button>
+            {purse}
             <p>
               {!game.start
                 ? "Click where the road starts."
@@ -49,6 +109,9 @@ export function Toolbar() {
           </button>
           <button className="tool" aria-pressed={tool === "road"} onClick={() => game.setTool("road")} title="Draw roads (R)">
             <Waypoints size={20} /> Road
+          </button>
+          <button className="tool" aria-pressed={tool === "stamp"} onClick={() => game.setTool("stamp")} title="Ready-made junctions and crossings (A)">
+            <CirclePlus size={20} /> Add
           </button>
           <button className="tool danger" aria-pressed={tool === "bulldoze"} onClick={() => game.setTool("bulldoze")} title="Bulldoze (B)">
             {tool === "bulldoze" ? <Construction size={20} /> : <Trash2 size={20} />} Bulldoze

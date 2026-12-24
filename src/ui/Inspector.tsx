@@ -1,7 +1,9 @@
-import { ArrowLeftRight, CircleDot, Construction, Crosshair, RefreshCw, Trash2, TrafficCone, TriangleAlert, X } from "lucide-react";
+import { ArrowLeftRight, Building2, CarFront, CircleDot, Construction, Crosshair, Footprints, House, RefreshCw, Shuffle, Trash2, TrafficCone, TriangleAlert, X } from "lucide-react";
 import type { ReactNode } from "react";
-import { nodeOf, roadOf } from "../model/edit";
+import { nodeOf, roadOf, roadPath } from "../model/edit";
 import { ROAD_TYPES, type Control, type NodeDoc, type RoadTypeId } from "../model/types";
+import type { Track } from "../net/network";
+import { Lanes } from "./Lanes";
 import { useGame, useTicking } from "./useGame";
 import { Choice, Slider, Switch } from "./bits";
 import { RoadIcon } from "./RoadIcon";
@@ -24,12 +26,36 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
 export function Inspector() {
   const game = useGame();
   const { chosen } = game;
-  if (!chosen) return null;
+  if (!chosen || game.ride || game.trial) return null;
   if (chosen.kind === "car") return <CarPanel />;
   if (chosen.kind === "road") return <RoadPanel key={chosen.id} id={chosen.id} />;
   const j = game.net.junctions.get(chosen.id);
-  if (!j) return null;
+  if (!j) return <RailPanel key={chosen.id} id={chosen.id} />;
   return j.arms.length === 1 ? <GatePanel key={chosen.id} id={chosen.id} /> : <JunctionPanel key={chosen.id} id={chosen.id} />;
+}
+
+/** How many trains use a line. Both ends hold the number, and the bigger one counts. */
+function TrainSlider({ track }: { track: Track }) {
+  const game = useGame();
+  const rate = Math.max(...track.ends.map((e) => e.trains ?? 40));
+  const set = (v: number) => game.edit((m) => track.ends.forEach((e) => (nodeOf(m, e.id).trains = v)), `trains${track.id}`, false);
+  if (game.rules) return <p>{rate} trains an hour use this line.</p>;
+  return <Slider label="Trains" value={rate} min={0} max={120} step={5} show={rate ? `${rate} an hour` : "None"} onChange={set} />;
+}
+
+function RailPanel({ id }: { id: number }) {
+  const game = useGame();
+  const n = game.map.nodes.find((o) => o.id === id);
+  if (!n) return null;
+  const track = game.net.tracks.find((t) => t.path.nearest(n).d < 1);
+  return (
+    <Panel title="Railway">
+      {track ? <TrainSlider track={track} /> : <p>Trains need a line that runs from one end to another.</p>}
+      <button className="button danger" onClick={() => game.remove({ kind: "node", id })}>
+        <Trash2 size={16} /> Remove this track
+      </button>
+    </Panel>
+  );
 }
 
 function JunctionPanel({ id }: { id: number }) {
@@ -42,10 +68,38 @@ function JunctionPanel({ id }: { id: number }) {
       <Trash2 size={16} /> Remove {j.arms.length > 2 ? "junction and its roads" : "both roads"}
     </button>
   );
+  if (j.rail) {
+    const track = game.net.tracks.find((t) => t.crossings.some((x) => x.junction === j));
+    return (
+      <Panel title="Level crossing">
+        <p>{j.shut ? "Shut: a train is coming." : "Open."} To be rid of it, draw a bridge along the top of the road or the railway.</p>
+        {track && <TrainSlider track={track} />}
+      </Panel>
+    );
+  }
+  if (j.walk) {
+    const waiting = j.walk.people.filter((p) => !p.go).length;
+    return (
+      <Panel title="Pedestrian crossing">
+        <p>Traffic stops when people have been waiting for a while.</p>
+        <p className="live">
+          <b>{waiting}</b> waiting to cross
+        </p>
+        <button className="button danger" onClick={() => game.setNode(id, { crossing: undefined }, "")}>
+          <Trash2 size={16} /> Remove the crossing
+        </button>
+      </Panel>
+    );
+  }
   if (j.arms.length === 2)
     return (
       <Panel title="Join">
         <p>Two roads meet here. Drag it to move them, or draw a third road to it to make a junction.</p>
+        {j.arms.every((a) => a.type.mph < 50 && !a.road.bridge) && (
+          <button className="button" onClick={() => game.setNode(id, { crossing: true }, "")}>
+            <Footprints size={16} /> Make it a pedestrian crossing
+          </button>
+        )}
         {bin}
       </Panel>
     );
@@ -84,6 +138,7 @@ function JunctionPanel({ id }: { id: number }) {
           <p>{j.ring.lanes > 1 ? "Two lanes, because one of its roads has two." : "One lane. Bigger roads get two."}</p>
         </>
       )}
+      {control !== "roundabout" && <Lanes j={j} />}
       <p className="live">
         <b>{queue}</b> {queue === 1 ? "car" : "cars"} queuing here now
       </p>
@@ -111,6 +166,22 @@ function GatePanel({ id }: { id: number }) {
   const set = (change: Partial<NodeDoc>, key: string) => game.setNode(id, change, key, false);
   const others = game.sim.gates.filter((g) => g.gate.node.id !== id && g.gate.exit);
   const rate = n.inflow ?? gate.type.inflow;
+  if (game.rules)
+    return (
+      <Panel title={game.gateName(id)}>
+        <p>{gate.enter && rate ? `${rate} cars a minute come in here.` : gate.exit && (n.pull ?? 1) > 0 ? "Traffic leaves here." : "Nobody uses this road end. Join it to something."}</p>
+        {state.queue > 0 && (
+          <p className="live">
+            <b>{state.queue}</b> waiting to get in
+          </p>
+        )}
+        {!game.rules.owns(id) && (
+          <button className="button danger" onClick={() => game.remove({ kind: "node", id })}>
+            <Trash2 size={16} /> Remove this road
+          </button>
+        )}
+      </Panel>
+    );
   const total = others.reduce((sum, g) => sum + (n.to?.[g.gate.node.id] ?? 0), 0);
   return (
     <Panel title={gate.enter ? "Traffic comes in here" : "Traffic leaves here"}>
@@ -121,6 +192,17 @@ function GatePanel({ id }: { id: number }) {
       {state.cutOff && <p className="warn">Cars cannot get anywhere from here. Join it up to another road end.</p>}
       {gate.enter && <Slider label="Cars coming in" value={rate} min={0} max={80} show={`${rate} a minute`} onChange={(v) => set({ inflow: v }, "inflow")} />}
       {gate.exit && <Slider label="How popular it is" value={n.pull ?? 1} min={0} max={5} step={0.25} show={popularity(n.pull ?? 1)} onChange={(v) => set({ pull: v }, "pull")} />}
+      <Choice<"mixed" | "homes" | "work">
+        label="Who is here"
+        value={n.place ?? "mixed"}
+        options={[
+          { id: "mixed", name: "Mixed", icon: <Shuffle size={18} /> },
+          { id: "homes", name: "Homes", icon: <House size={18} /> },
+          { id: "work", name: "Work", icon: <Building2 size={18} /> },
+        ]}
+        onChange={(v) => set({ place: v === "mixed" ? undefined : v }, "place")}
+      />
+      {n.place && <p>{n.place === "homes" ? "People leave in the morning and come back in the evening." : "People arrive in the morning and leave in the evening."}{!game.days && " Choose Real days under the sun button to see it."}</p>}
       {gate.enter && others.length > 1 && (
         <>
           <Switch
@@ -158,6 +240,23 @@ function RoadPanel({ id }: { id: number }) {
   const r = roadOf(game.map, id);
   if (!r) return null;
   const type = ROAD_TYPES[r.type];
+  if (r.type === "rail") {
+    const path = roadPath(game.map, r);
+    const mid = path.at(path.length / 2);
+    const track = game.net.tracks.find((t) => t.path.nearest(mid).d < 1);
+    return (
+      <Panel title="Railway">
+        {track ? <TrainSlider track={track} /> : <p>Trains need a line that runs from one end to another.</p>}
+        <Switch label="Bridge" hint="Goes over roads, so nobody has to wait" on={!!r.bridge} onChange={(v) => game.setRoad(id, { bridge: v })} />
+        <button className="button danger" onClick={() => game.remove({ kind: "road", id })}>
+          <Trash2 size={16} /> Remove this track
+        </button>
+      </Panel>
+    );
+  }
+  const limit = r.mph ?? type.mph;
+  const path = roadPath(game.map, r);
+  const middle = path.at(path.length / 2);
   const links = game.net.links.filter((l) => l.road.id === id);
   const flow = links.length ? Math.round((links.reduce((s, l) => s + l.flow, 0) / links.length) * 100) : 100;
   const cars = links.reduce((s, l) => s + l.lanes.reduce((k, lane) => k + lane.cars.length, 0), 0);
@@ -165,8 +264,8 @@ function RoadPanel({ id }: { id: number }) {
     <Panel title={type.name}>
       <p>{type.about}.</p>
       <div className="swap-types" role="group" aria-label="Change the kind of road">
-        {(Object.keys(ROAD_TYPES) as RoadTypeId[]).map((t) => (
-          <button key={t} aria-pressed={t === r.type} aria-label={ROAD_TYPES[t].name} title={ROAD_TYPES[t].name} onClick={() => game.setRoad(id, { type: t })}>
+        {(Object.keys(ROAD_TYPES) as RoadTypeId[]).filter((t) => t !== "rail").map((t) => (
+          <button key={t} aria-pressed={t === r.type} aria-label={ROAD_TYPES[t].name} title={ROAD_TYPES[t].name} onClick={() => game.setRoad(id, { type: t, mph: undefined })}>
             <RoadIcon type={t} />
           </button>
         ))}
@@ -177,7 +276,17 @@ function RoadPanel({ id }: { id: number }) {
         </button>
       )}
       <Switch label="Bridge" hint="Crosses other roads without joining them" on={!!r.bridge} onChange={(v) => game.setRoad(id, { bridge: v })} />
-      <Switch label="Closed" hint="Traffic finds another way" on={!!r.closed} onChange={(v) => game.setRoad(id, { closed: v })} />
+      {!game.rules && (
+        <>
+          <Switch label="Closed" hint="Traffic finds another way" on={!!r.closed} onChange={(v) => game.setRoad(id, { closed: v })} />
+          <Slider label="Speed limit" value={limit} min={10} max={80} step={10} show={`${limit} mph`} onChange={(v) => game.edit(() => (r.mph = v === type.mph ? undefined : v), `mph${id}`)} />
+        </>
+      )}
+      {type.mph < 50 && !r.bridge && path.length > 50 && (
+        <button className="button" onClick={() => game.addCrossing(middle)}>
+          <Footprints size={16} /> Add a pedestrian crossing
+        </button>
+      )}
       {r.c ? (
         <button className="button" onClick={() => game.setRoad(id, { c: null })}>
           Straighten
@@ -195,7 +304,7 @@ function RoadPanel({ id }: { id: number }) {
   );
 }
 
-const KINDS = { car: "Car", van: "Van", bus: "Bus", lorry: "Lorry" };
+const KINDS = { car: "Car", van: "Van", bus: "Bus", lorry: "Lorry", ambulance: "Ambulance" };
 
 function CarPanel() {
   const game = useGame();
@@ -213,7 +322,13 @@ function CarPanel() {
           ? "Waiting for a gap"
           : c.why === "full"
             ? "No room past the junction"
-            : "In a queue"
+            : c.why === "train"
+              ? "Waiting for a train"
+              : c.why === "people"
+                ? "Letting people cross"
+                : c.aside > now
+                  ? "Pulling over for an ambulance"
+                  : "In a queue"
       : c.wants
         ? "Changing lanes"
         : "Driving";
@@ -235,6 +350,11 @@ function CarPanel() {
       <button className="button" aria-pressed={game.follow} onClick={() => { if (!game.follow) game.cam.zoom = Math.max(game.cam.zoom, 4); game.set({ follow: !game.follow }); }}>
         <Crosshair size={16} /> {game.follow ? "Stop following" : "Follow it"}
       </button>
+      {c.spec.kind !== "ambulance" && (
+        <button className="button main" onClick={() => game.drive(c)}>
+          <CarFront size={16} /> Drive it
+        </button>
+      )}
       <button className="button" onClick={() => { c.broken = broken ? 0 : now + 90; game.changed(); }}>
         {broken ? <Construction size={16} /> : <TrafficCone size={16} />} {broken ? "Get it going again" : "Make it break down"}
       </button>

@@ -1,5 +1,5 @@
 /** Saving, loading and sharing maps. Anything read back is checked before it is used. */
-import { ROAD_TYPES, type MapDoc, type NodeDoc, type RoadDoc } from "./types";
+import { ROAD_TYPES, type MapDoc, type NodeDoc, type River, type RoadDoc } from "./types";
 
 const num = (v: unknown, min: number, max: number): number | undefined =>
   typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : undefined;
@@ -30,6 +30,15 @@ export function readMap(data: unknown): MapDoc | null {
     n.pull = num(raw.pull, 0, 10);
     if (typeof raw.solo === "boolean") n.solo = raw.solo;
     if (typeof raw.smart === "boolean") n.smart = raw.smart;
+    if (raw.place === "homes" || raw.place === "work") n.place = raw.place;
+    n.trains = num(raw.trains, 0, 120);
+    if (raw.crossing === true) n.crossing = true;
+    if (raw.lanes && typeof raw.lanes === "object") {
+      n.lanes = {};
+      for (const [k, v] of Object.entries(raw.lanes)) {
+        if (Number.isInteger(Number(k)) && Array.isArray(v) && v.length <= 6 && v.every((l) => Array.isArray(l) && l.length <= 20 && l.every(Number.isInteger))) n.lanes[Number(k)] = v as number[][];
+      }
+    }
     if (typeof raw.name === "string") n.name = raw.name.slice(0, 40);
     if (raw.to && typeof raw.to === "object") {
       n.to = {};
@@ -55,9 +64,19 @@ export function readMap(data: unknown): MapDoc | null {
     if (cx !== undefined && cy !== undefined) r.c = { x: cx, y: cy };
     if (raw.bridge === true) r.bridge = true;
     if (raw.closed === true) r.closed = true;
+    const mph = num(raw.mph, 10, 70);
+    if (mph !== undefined) r.mph = mph;
     roads.push(r);
   }
-  return { v: 2, name: typeof d.name === "string" && d.name.trim() ? d.name.slice(0, 60) : "My map", next: top + 1, nodes, roads };
+  const rivers: River[] = [];
+  for (const raw of Array.isArray(d.rivers) ? (d.rivers.slice(0, 10) as Record<string, unknown>[]) : []) {
+    const width = num(raw?.width, 5, 200);
+    if (width === undefined || !Array.isArray(raw.pts) || raw.pts.length < 2 || raw.pts.length > 200) return null;
+    const pts = (raw.pts as Record<string, unknown>[]).map((p) => ({ x: num(p?.x, -FAR, FAR), y: num(p?.y, -FAR, FAR) }));
+    if (pts.some((p) => p.x === undefined || p.y === undefined)) return null;
+    rivers.push({ pts: pts as River["pts"], width });
+  }
+  return { v: 2, ...(rivers.length && { rivers }), name: typeof d.name === "string" && d.name.trim() ? d.name.slice(0, 60) : "My map", next: top + 1, nodes, roads };
 }
 
 const CURRENT = "traffic.map";
@@ -97,6 +116,17 @@ export const bestScore = (name: string): number => {
   return typeof all?.[name] === "number" ? all[name] : 0;
 };
 export const setBestScore = (name: string, score: number): boolean => write("traffic.best", { ...(read("traffic.best") as object | null), [name]: score });
+
+/** Stars won, by challenge. */
+export const starsWon = (): Record<string, number> => {
+  const all = read("traffic.stars");
+  if (!all || typeof all !== "object") return {};
+  return Object.fromEntries(Object.entries(all).filter(([, v]) => typeof v === "number" && v >= 0 && v <= 3));
+};
+export const winStars = (id: string, stars: number): boolean => write("traffic.stars", { ...starsWon(), [id]: Math.max(stars, starsWon()[id] ?? 0) });
+/** Roads built so far in a challenge. */
+export const loadWork = (id: string): MapDoc | null => readMap(read(`traffic.work.${id}`));
+export const saveWork = (id: string, m: MapDoc): boolean => write(`traffic.work.${id}`, m);
 
 /** Shortens the map so it fits in a link. */
 export async function toLink(m: MapDoc): Promise<string> {

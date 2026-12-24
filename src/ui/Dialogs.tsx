@@ -1,12 +1,12 @@
-import { Trash2, X } from "lucide-react";
+import { Shuffle, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { curvePts } from "../model/geometry";
-import { PRESETS } from "../model/presets";
+import { PRESETS, surprise } from "../model/presets";
 import { forget, listSaves } from "../model/storage";
 import { ROAD_TYPES, roadHalfWidth, type MapDoc } from "../model/types";
 import { useGame } from "./useGame";
 
-function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current!;
@@ -29,7 +29,7 @@ function Dialog({ title, onClose, children }: { title: string; onClose: () => vo
 }
 
 /** A small drawing of a map. */
-function Thumb({ map }: { map: MapDoc }) {
+export function Thumb({ map }: { map: MapDoc }) {
   const roads = useMemo(() => {
     const at = new Map(map.nodes.map((n) => [n.id, n]));
     return map.roads.map((r) => ({ r, d: curvePts(at.get(r.a)!, at.get(r.b)!, r.c).map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(0)} ${p.y.toFixed(0)}`).join("") }));
@@ -39,8 +39,11 @@ function Thumb({ map }: { map: MapDoc }) {
   const box = map.nodes.length ? [Math.min(...xs) - 30, Math.min(...ys) - 30, Math.max(...xs) - Math.min(...xs) + 60, Math.max(...ys) - Math.min(...ys) + 60] : [0, 0, 100, 60];
   return (
     <svg viewBox={box.join(" ")} aria-hidden>
+      {map.rivers?.map((r, i) => (
+        <path key={`w${i}`} d={r.pts.map((p, k) => `${k ? "L" : "M"}${p.x} ${p.y}`).join("")} fill="none" stroke="#5a9bbb" strokeWidth={r.width} strokeLinejoin="round" />
+      ))}
       {[...roads].sort((p, q) => Number(!!p.r.bridge) - Number(!!q.r.bridge)).map(({ r, d }) => (
-        <path key={r.id} d={d} fill="none" stroke="#3f444c" strokeWidth={roadHalfWidth(ROAD_TYPES[r.type]) * 2.4} strokeLinecap="round" />
+        <path key={r.id} d={d} fill="none" stroke={r.type === "rail" ? "#8a7660" : "#3f444c"} strokeDasharray={r.type === "rail" ? "9 5" : undefined} strokeWidth={roadHalfWidth(ROAD_TYPES[r.type]) * 2.4} strokeLinecap={r.type === "rail" ? "butt" : "round"} />
       ))}
       {map.nodes.filter((n) => n.control === "roundabout").map((n) => (
         <circle key={n.id} cx={n.x} cy={n.y} r={(n.radius ?? 16) + 2} fill="#7fa35c" stroke="#3f444c" strokeWidth="13" />
@@ -88,6 +91,9 @@ export function Maps({ onClose }: { onClose: () => void }) {
       )}
       <h3>Start from</h3>
       <p>Opening a map replaces the one you have now. Save yours first if you want to keep it.</p>
+      <button className="button" onClick={() => open(surprise((Math.random() * 1e9) | 0))}>
+        <Shuffle size={16} /> Surprise me with a new town
+      </button>
       <ul className="maps">
         {presets.map((p) => (
           <li key={p.id}>
@@ -119,12 +125,33 @@ export function Help({ onClose }: { onClose: () => void }) {
         <li>
           <b>See how good it is.</b> The rush hour test turns the traffic up until your roads cannot cope.
         </li>
+        <li>
+          <b>Win stars.</b> Challenges give you a town with a problem and a budget to fix it.
+        </li>
       </ol>
       <p>Drag an empty spot to move around, and scroll or pinch to zoom. Click any car to see where it is going. To move a junction, click it, then drag it.</p>
+      <h3>More to try</h3>
+      <ul className="how">
+        <li>
+          <b>Drive.</b> Click a car and choose Drive it. Up goes, down brakes, left and right change lane and signal for the next turn. Watch the lights: twelve points and you lose your licence.
+        </li>
+        <li>
+          <b>Ready made.</b> Choose Add to drop in a whole motorway junction, a magic roundabout or a pedestrian crossing.
+        </li>
+        <li>
+          <b>Railways.</b> Draw one over a road for a level crossing, or put either on a bridge.
+        </li>
+        <li>
+          <b>Lane arrows.</b> Click a junction to choose where each lane may go, or to ban a turn.
+        </li>
+        <li>
+          <b>Weather and time.</b> The sun button brings rain, snow, night and real rush hours. For a road end, choose Homes or Work to set who travels when.
+        </li>
+      </ul>
       <h3>Keys</h3>
       <dl className="keys">
         {[
-          ["V", "Select"], ["R", "Draw roads"], ["B", "Bulldoze"], ["C", "Curved road"], ["G", "Bridge"], ["Space or P", "Pause"], ["1, 2, 3", "Speed"],
+          ["V", "Select"], ["R", "Draw roads"], ["B", "Bulldoze"], ["A", "Add something ready made"], ["[ and ]", "Turn it"], ["C", "Curved road"], ["G", "Bridge"], ["Space or P", "Pause"], ["1, 2, 3", "Speed"],
           ["H", "Show slow traffic"], ["N", "Night"], ["F", "Whole map"], ["Ctrl+Z", "Undo"], ["Delete", "Remove what is chosen"], ["Esc", "Stop or deselect"],
         ].map(([k, what]) => (
           <div key={k}>

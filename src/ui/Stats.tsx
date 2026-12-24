@@ -3,6 +3,8 @@ import { bestScore } from "../model/storage";
 import { flowColour } from "../render/renderer";
 import { useGame, useTicking } from "./useGame";
 import { Slider } from "./bits";
+import { ChallengeCard } from "./Challenges";
+import { Chart } from "./Chart";
 
 const clock = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`);
 
@@ -11,6 +13,8 @@ export function Stats() {
   useTicking();
   const s = game.sim.stats();
   const best = bestScore(game.map.name);
+  if (game.ride) return null;
+  if (game.rules) return <ChallengeCard key={game.rules.challenge.id} c={game.rules.challenge} />;
   const empty = game.map.roads.length === 0;
   if (empty) return null;
   return (
@@ -36,6 +40,7 @@ export function Stats() {
           <dd>{clock(s.delay)}</dd>
         </div>
       </dl>
+      <Chart />
       {game.test ? (
         <div className="testing">
           <p>

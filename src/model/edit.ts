@@ -17,6 +17,21 @@ export function addNode(m: MapDoc, p: Pt): NodeDoc {
   return n;
 }
 
+/** Lane arrows are kept by road id, so they follow a road that gets a new one. */
+function rename(n: NodeDoc, was: number, now: number): void {
+  if (!n.lanes) return;
+  n.lanes = Object.fromEntries(Object.entries(n.lanes).map(([k, v]) => [Number(k) === was ? now : k, v.map((l) => l.map((id) => (id === was ? now : id)))]));
+}
+
+/** Does this line go through a river? */
+export function inWater(m: MapDoc, path: Path): boolean {
+  return (m.rivers ?? []).some((r) => {
+    const river = new Path(r.pts);
+    for (let s = 0; s <= path.length; s += 3) if (river.nearest(path.at(s)).d < r.width / 2 + 2) return true;
+    return false;
+  });
+}
+
 /** The curve's own parameter at a distance along the road. */
 function paramAt(m: MapDoc, r: RoadDoc, s: number): number {
   const path = roadPath(m, r);
@@ -42,6 +57,7 @@ export function splitRoad(m: MapDoc, r: RoadDoc, s: number): NodeDoc {
     r.c = lerp(a, r.c, t);
   }
   r.b = node.id;
+  rename(b, r.id, second.id);
   m.roads.push(second);
   return node;
 }
@@ -73,8 +89,25 @@ export function addRoad(m: MapDoc, road: NewRoad): NodeDoc | null {
   const a = nodeAt(m, road.from);
   const b = nodeAt(m, road.to);
   if (a.id === b.id) return null;
-  insert(m, { id: 0, a: a.id, b: b.id, type: road.type, c: road.c ?? null, bridge: road.bridge });
+  if (road.bridge && !road.c) clearUnder(m, a.id, b.id);
+  const wet = inWater(m, new Path(curvePts(a, b, road.c)));
+  insert(m, { id: 0, a: a.id, b: b.id, type: road.type, c: road.c ?? null, bridge: road.bridge || wet });
   return b;
+}
+
+/** A bridge drawn along the top of a road takes its place, which is how you lift one over a railway. */
+function clearUnder(m: MapDoc, a: number, b: number): void {
+  const from = nodeOf(m, a);
+  const to = nodeOf(m, b);
+  const line = new Path([from, to]);
+  const on = (id: number) => line.nearest(nodeOf(m, id)).d < 1;
+  const under = m.roads.filter((r) => !r.c && !r.bridge && r.type !== "rail" && on(r.a) && on(r.b));
+  // Only if it runs the whole way, so a stray road that lines up is left alone.
+  const covered = under.reduce((sum, r) => sum + dist(nodeOf(m, r.a), nodeOf(m, r.b)), 0);
+  if (covered < line.length - 1) return;
+  const ends = { a: { ...from }, b: { ...to } };
+  for (const r of under) removeRoad(m, r.id);
+  for (const n of [ends.a, ends.b]) if (!m.nodes.some((o) => o.id === n.id)) m.nodes.push(n);
 }
 
 /** Puts a road in place piece by piece. A road with id 0 is new. */
@@ -117,10 +150,13 @@ function place(m: MapDoc, r: RoadDoc): void {
   if (same) {
     // Drawing over a road replaces it, which is how you upgrade one by hand.
     same.type = r.type;
+    delete same.mph;
     same.a = r.a;
     same.b = r.b;
     return;
   }
+  // A new road needs new lane arrows, or nobody could turn into it.
+  if (!r.id) for (const id of [r.a, r.b]) delete nodeOf(m, id).lanes;
   m.roads.push({ ...r, id: r.id || m.next++ });
 }
 
@@ -145,8 +181,9 @@ function tidyNode(m: MapDoc, id: number): void {
   }
   if (at.length !== 2) return;
   const [p, q] = at;
-  if (p.type !== q.type || p.c || q.c || !!p.bridge !== !!q.bridge || p.closed || q.closed) return;
+  if (p.type !== q.type || p.mph !== q.mph || p.c || q.c || !!p.bridge !== !!q.bridge || p.closed || q.closed) return;
   const n = nodeOf(m, id);
+  if (n.crossing) return;
   const far = (r: RoadDoc) => nodeOf(m, r.a === id ? r.b : r.a);
   const [x, y] = [far(p), far(q)];
   if (x.id === y.id) return;
@@ -156,6 +193,7 @@ function tidyNode(m: MapDoc, id: number): void {
   if (p.b === id && q.a === id) p.b = q.b;
   else if (p.a === id && q.b === id) p.a = q.a;
   else return;
+  rename(y, q.id, p.id);
   m.roads = m.roads.filter((r) => r.id !== q.id);
   m.nodes = m.nodes.filter((o) => o.id !== id);
 }
@@ -191,6 +229,7 @@ export function settle(m: MapDoc, id: number): void {
 export function resettle(m: MapDoc, id: number): void {
   const r = roadOf(m, id);
   if (!r) return;
+  if (inWater(m, roadPath(m, r))) r.bridge = true;
   m.roads = m.roads.filter((o) => o.id !== id);
   insert(m, r);
 }

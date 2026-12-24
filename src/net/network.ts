@@ -70,6 +70,10 @@ export interface Link {
   next: { link: Link; cost: number }[];
   /** How freely traffic is moving, 0 to 1, smoothed. */
   flow: number;
+  /** Starts at the edge of the map. */
+  entry: boolean;
+  /** Short, with a junction at both ends. */
+  inner: boolean;
 }
 
 export interface Arm {
@@ -100,6 +104,31 @@ export interface Junction {
   ring: { r: number; inner: number; outer: number; lanes: number } | null;
   signal: Signal | null;
   bridge: boolean;
+  /** A railway runs across it. */
+  rail: boolean;
+  walk: Walk | null;
+  /** Nobody may set off across: a train is due, or people are walking. */
+  shut: boolean;
+}
+
+/** A pedestrian crossing. */
+export interface Walk {
+  stage: "open" | "stopping" | "walking";
+  timer: number;
+  due: number;
+  /** Metres from kerb to kerb. */
+  width: number;
+  people: { p: number; way: 1 | -1; off: number; tone: number; go: boolean }[];
+}
+
+/** A run of railway that trains go along from end to end. */
+export interface Track {
+  id: number;
+  path: Path;
+  ends: [NodeDoc, NodeDoc];
+  crossings: { s: number; junction: Junction }[];
+  /** Parts on a bridge. */
+  high: [number, number][];
 }
 
 export interface Signal {
@@ -137,6 +166,9 @@ export interface Network {
   junctions: Map<number, Junction>;
   gates: Gate[];
   roads: RoadShape[];
+  rails: RoadShape[];
+  tracks: Track[];
+  doc: MapDoc;
 }
 
 /** Grip on bends, m/s². */
@@ -147,13 +179,15 @@ const TOUCH = 2.5;
 export const cornerSpeed = (radius: number): number => Math.max(3.5, Math.sqrt(CORNER * radius));
 
 export function buildNetwork(map: MapDoc): Network {
-  const net: Network = { links: [], segs: [], byKey: new Map(), junctions: new Map(), gates: [], roads: [] };
+  const net: Network = { links: [], segs: [], byKey: new Map(), junctions: new Map(), gates: [], roads: [], rails: [], tracks: [], doc: map };
   const nodes = new Map(map.nodes.map((n) => [n.id, n]));
   const shapes = new Map<number, RoadShape>();
   for (const road of map.roads) {
     const type = ROAD_TYPES[road.type];
     const full = new Path(curvePts(nodes.get(road.a)!, nodes.get(road.b)!, road.c));
-    shapes.set(road.id, { road, type, centre: [], full, half: roadHalfWidth(type), t0: 0, t1: 0 });
+    const shape: RoadShape = { road, type, centre: [], full, half: roadHalfWidth(type), t0: 0, t1: 0 };
+    if (road.type !== "rail") shapes.set(road.id, shape);
+    else net.rails.push({ ...shape, centre: full.pts });
   }
 
   // Slip roads peel off the outside edge of a fast road, not its centre.
@@ -172,7 +206,7 @@ export function buildNetwork(map: MapDoc): Network {
     if (!arms.length) continue;
     arms.sort((p, q) => p.angle - q.angle);
     const control = arms.length < 3 ? "none" : (node.control ?? "priority");
-    const j: Junction = { node, arms, control, turns: [], outline: [], ring: null, signal: null, bridge: arms.every((a) => a.road.bridge) };
+    const j: Junction = { node, arms, control, turns: [], outline: [], ring: null, signal: null, bridge: arms.every((a) => a.road.bridge), rail: arms.length > 1 && net.rails.some((r) => r.road.a === node.id || r.road.b === node.id), walk: null, shut: false };
     net.junctions.set(node.id, j);
     if (control === "roundabout") {
       const lanes = arms.some((a) => a.type.fwd > 1) ? 2 : 1;
@@ -181,6 +215,11 @@ export function buildNetwork(map: MapDoc): Network {
       for (const a of arms) a.trim = j.ring.outer + 7;
     } else if (arms.length > 1) {
       setTrims(arms);
+      if (j.rail) for (const a of arms) a.trim = Math.max(a.trim, 7);
+      if (arms.length === 2 && node.crossing) {
+        for (const a of arms) a.trim = Math.max(a.trim, 3.6);
+        j.walk = { stage: "open", timer: 8, due: 1, width: Math.max(...arms.map((a) => a.half)) * 2 + 2, people: [] };
+      }
     }
     for (const a of arms) {
       const s = shapes.get(a.road.id)!;
@@ -211,10 +250,10 @@ export function buildNetwork(map: MapDoc): Network {
     for (const dir of [0, 1] as const) {
       const n = dir ? s.type.back : s.type.fwd;
       if (!n) continue;
-      const speed = s.type.mph * MPH;
+      const speed = (s.road.mph ?? s.type.mph) * MPH;
       const link: Link = {
         idx: net.links.length, road: s.road, type: s.type, dir, from: dir ? s.road.b : s.road.a, to: dir ? s.road.a : s.road.b,
-        lanes: [], len: 0, speed, next: [], flow: 1,
+        lanes: [], len: 0, speed, next: [], flow: 1, entry: false, inner: false,
       };
       const line = dir ? [...s.centre].reverse() : s.centre;
       for (let i = 0; i < n; i++) {
@@ -241,6 +280,12 @@ export function buildNetwork(map: MapDoc): Network {
     }
   }
 
+  for (const l of net.links) {
+    const size = (id: number) => net.junctions.get(id)?.arms.length ?? 0;
+    l.entry = size(l.from) === 1;
+    l.inner = size(l.from) > 2 && size(l.to) > 2 && l.len < 160;
+  }
+
   // 3. Join the lanes up at each junction.
   for (const j of net.junctions.values()) {
     if (j.arms.length === 1) {
@@ -263,7 +308,74 @@ export function buildNetwork(map: MapDoc): Network {
       for (const [link, cost] of seen) if (!link.road.closed) a.in.next.push({ link, cost });
     }
   }
+  for (const r of net.rails) {
+    // A bridge comes down to the ground before it reaches a level crossing.
+    const low = (id: number) => (r.road.bridge && net.junctions.get(id)?.rail ? Math.min(RAMP, r.full.length * 0.3) : 0);
+    r.t0 = low(r.road.a);
+    r.t1 = low(r.road.b);
+    r.centre = [];
+    for (let s = r.t0; s < r.full.length - r.t1; s += 4) r.centre.push(r.full.at(s));
+    r.centre.push(r.full.at(r.full.length - r.t1));
+  }
+  net.tracks = layTracks(net, nodes);
   return net;
+}
+
+/** Joins pieces of railway into runs, going as straight as possible where lines meet. */
+/** Metres of railway on the ground between a level crossing and a bridge. */
+const RAMP = 22;
+
+function layTracks(net: Network, nodes: Map<number, NodeDoc>): Track[] {
+  const left = new Set(net.rails);
+  const at = (id: number) => [...left].filter((r) => r.road.a === id || r.road.b === id);
+  const count = new Map<number, number>();
+  for (const r of net.rails) for (const id of [r.road.a, r.road.b]) count.set(id, (count.get(id) ?? 0) + 1);
+  const starts = [...count].sort((p, q) => p[1] - q[1] || p[0] - q[0]).map(([id]) => id);
+  const tracks: Track[] = [];
+  for (const start of starts) {
+    for (const first of at(start)) {
+      if (!left.has(first)) continue;
+      const pts: Pt[] = [];
+      const passed: { id: number; i: number }[] = [];
+      const high: [number, number][] = [];
+      let here = start;
+      let next: RoadShape | undefined = first;
+      while (next) {
+        left.delete(next);
+        const line: Pt[] = next.road.a === here ? next.full.pts : [...next.full.pts].reverse();
+        const from = pts.length ? new Path(pts).length : 0;
+        passed.push({ id: here, i: pts.length ? pts.length - 1 : 0 });
+        pts.push(...(pts.length ? line.slice(1) : line));
+        if (next.road.bridge) {
+          const [t0, t1] = next.road.a === here ? [next.t0, next.t1] : [next.t1, next.t0];
+          high.push([from + t0, from + next.full.length - t1]);
+        }
+        here = next.road.a === here ? next.road.b : next.road.a;
+        const p = pts[pts.length - 2];
+        const q = pts[pts.length - 1];
+        const h = Math.atan2(q.y - p.y, q.x - p.x);
+        let best = 0.7;
+        next = undefined;
+        for (const r of at(here)) {
+          const o = r.full.at(r.road.a === here ? 1 : r.full.length - 1);
+          const turn = Math.abs(wrap(Math.atan2(o.y - q.y, o.x - q.x) - h));
+          if (turn < best) {
+            best = turn;
+            next = r;
+          }
+        }
+      }
+      passed.push({ id: here, i: pts.length - 1 });
+      const path = new Path(pts);
+      if (path.length < 60) continue;
+      const crossings = passed.flatMap(({ id, i }) => {
+        const junction = net.junctions.get(id);
+        return junction?.rail ? [{ s: path.cum[i], junction }] : [];
+      });
+      tracks.push({ id: first.road.id, path, ends: [nodes.get(start)!, nodes.get(here)!], crossings, high });
+    }
+  }
+  return tracks;
 }
 
 /** Moves the end of each slip road out to the edge of the fast road it joins at a shallow angle. */
@@ -359,6 +471,11 @@ function setPriority(j: Junction): void {
   arms.forEach((a, i) => (a.major = i === pick.p || i === pick.q));
 }
 
+function acrossMotorway(j: Junction, p: Arm, q: Arm): boolean {
+  const [m] = j.arms.filter((a) => a.type.mph >= 50 && !a.peel);
+  return !!m && Math.sin(p.angle - m.angle) * Math.sin(q.angle - m.angle) < 0;
+}
+
 /** Two lines of traffic in, sharing one road out, with a lane for everybody: nobody has to give way. */
 function laneGain(j: Junction, out: Link): Map<Link, number> | null {
   const ins = j.arms.filter((a) => a.in && a.in.road !== out.road);
@@ -383,6 +500,8 @@ function buildTurns(j: Junction, add: (s: Partial<Seg> & Pick<Seg, "key" | "kind
       .map((b) => ({ arm: b, link: b.out!, bend: wrap((b.peel ? b.angle : b.mouth.h + Math.PI) - arm.mouth.h) }))
       // Nobody turns right across a motorway unless there are lights.
       .filter((e) => !(j.control === "priority" && (arm.type.id === "motorway" || e.arm.type.id === "motorway") && e.bend > 0.5))
+      // Or gets from a slip road on one side of it to a slip road on the other.
+      .filter((e) => !(arm.peel && e.arm.peel && acrossMotorway(j, arm, e.arm)))
       // A slip road leaves in one direction only: doubling back round a sharp corner is not a turning.
       .filter((e, _, list) => list.length === 1 || Math.abs(e.bend) < 2.7)
       .sort((p, q) => p.bend - q.bend);
@@ -440,6 +559,15 @@ function buildTurns(j: Junction, add: (s: Partial<Seg> & Pick<Seg, "key" | "kind
       }
     };
     const all = Array.from({ length: n }, (_, i) => i);
+    // Lane arrows set by hand, as long as every lane still leads somewhere.
+    const chosen = j.node.lanes?.[arm.road.id];
+    if (chosen?.length === n && chosen.every((ids) => exits.some((e) => ids.includes(e.arm.road.id)))) {
+      for (const e of exits) {
+        const lanes = all.filter((l) => chosen[l].includes(e.arm.road.id));
+        if (lanes.length) spread(lanes, e, e === through && hasThrough ? "through" : e.bend < (hasThrough ? through.bend : 0) ? "left" : "right");
+      }
+      return;
+    }
     if (hasThrough) {
       const leftLanes = lefts.reduce((k, e) => k + e.link.lanes.length, 0);
       const dropped = lefts.length > 0 && !rights.length && leftLanes + through.link.lanes.length === n;
@@ -535,6 +663,8 @@ function findConflicts(j: Junction): void {
       }
       // On a plain bend the two directions never cross, however tight it is.
       if (j.arms.length === 2) continue;
+      // One leads on to the other, so whoever is on them is simply following.
+      if (p.to === q.from || q.to === p.from) continue;
       const merge = p.to === q.to;
       let a0 = Infinity;
       let a1 = -1;

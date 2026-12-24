@@ -2,10 +2,15 @@
 
 Draw your own roads and see if the traffic can cope. Live at <https://traffic.rh-development.co.uk>.
 
-- Draw streets, avenues, dual carriageways, motorways, slip roads and bridges, straight or curved.
-- Cross two roads and you get a junction. Make it give way, traffic lights or a roundabout.
+- Draw streets, avenues, dual carriageways, motorways, slip roads, railways and bridges, straight or curved.
+- Cross two roads and you get a junction. Make it give way, traffic lights or a roundabout, and set
+  which way each lane may go.
+- Win stars in eight challenges: a town with a problem, and a budget to fix it.
+- Drop in ready-made junctions, from a crossroads to a cloverleaf, or start from a made-up town.
 - Traffic comes in from every loose road end. Set how much, and where it goes.
-- Click any car to follow it, or make it break down.
+- Click any car to follow it, make it break down, or drive it yourself.
+- Trains shut level crossings, people cross the road, and traffic pulls over for ambulances.
+- Rain, snow, night, and real days with a morning and an evening rush hour.
 - The rush hour test turns the traffic up until the roads cannot cope, and keeps your best score.
 - Maps save in the browser, and share as a link.
 
@@ -27,11 +32,11 @@ It is React and TypeScript, built with Vite, and drawn on a plain canvas. There 
 
 | Folder | What it does |
 |--------|--------------|
-| `src/model/` | The map as drawn (`MapDoc`), editing it, starter maps, saving and sharing |
+| `src/model/` | The map as drawn (`MapDoc`), editing it, starter maps, challenges and costs, saving and sharing |
 | `src/net/` | Turns the map into lanes, turns, roundabouts and lights |
-| `src/sim/` | Drives the cars |
+| `src/sim/` | Drives the cars and trains, and moves the people and the clock |
 | `src/render/` | Draws the picture |
-| `src/app/` | The game: tools, undo, camera, mouse, touch and keys |
+| `src/app/` | The game: tools, undo, camera, the rules of a challenge, sound, mouse, touch and keys |
 | `src/ui/` | The toolbars and panels |
 
 Each layer only uses the ones above it. `model`, `net` and `sim` never touch the browser page, apart from
@@ -45,7 +50,19 @@ Each layer only uses the ones above it. `model`, `net` and `sim` never touch the
 - **Merging:** a car joins if those behind have room to ease off. The longer it waits, the smaller the gap it takes, and
   some drivers let people in.
 - **Routes:** every few seconds the quickest way to each road end is worked out again from how the traffic is moving.
+- **Roundabouts:** nobody drives onto one while their exit is full, and those already on it go round again instead of
+  stopping. Without this, busy ones lock solid.
+- **Ambulances:** drivers ahead pull to the left and let one past, and lights change for it.
 - **Repeatable:** the same map and seed always give the same traffic.
+
+## Challenges
+
+`src/model/challenges.ts` holds each map, its budget and the average flow needed for each star. A trial is one minute to
+fill the roads and five minutes measured, with the same seed for everybody. New roads cost money, and taking them away
+gives it back. Demolishing what was there at the start is free.
+
+Any change to how cars drive moves the scores. `winnable.test.ts` plays a known answer to every challenge and fails if
+three stars are out of reach, or if doing nothing wins one.
 
 ## Tests
 

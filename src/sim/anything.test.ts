@@ -20,6 +20,9 @@ it.each(Array.from({ length: runs }, (_, i) => first + i))("survives random map 
   };
   for (let i = 0; i < 7; i++) draw();
   const sim = new Simulation(buildNetwork(m), seed);
+  sim.emergencies = true;
+  sim.days = seed % 3 === 0;
+  sim.weather = (["dry", "rain", "snow"] as const)[seed % 3];
   for (let step = 0; step < 10; step++) {
     for (let i = 0; i < 300; i++) sim.step();
     for (const c of sim.cars) {
@@ -34,6 +37,12 @@ it.each(Array.from({ length: runs }, (_, i) => first + i))("survives random map 
       settle(m, n.id);
     } else if (what < 0.6) removeNode(m, n.id);
     else if (what < 0.7 && m.roads.length) removeRoad(m, m.roads[Math.floor(r() * m.roads.length)].id);
+    else if (what < 0.76) n.crossing = true;
+    else if (what < 0.82) {
+      // Any lane arrows at all, sensible or not.
+      const ids = m.roads.map((o) => o.id);
+      n.lanes = Object.fromEntries(ids.map((id) => [id, [[ids[Math.floor(r() * ids.length)]], [ids[Math.floor(r() * ids.length)]]]]));
+    } else if (what < 0.86) m.rivers = [{ width: 30, pts: [{ x: r() * 300 - 150, y: -400 }, { x: r() * 300 - 150, y: 400 }] }];
     else n.control = (["priority", "signals", "roundabout"] as const)[Math.floor(r() * 3)];
     // Every road still joins two junctions, and it can still be saved.
     expect(readMap(JSON.parse(JSON.stringify(m)))).not.toBeNull();

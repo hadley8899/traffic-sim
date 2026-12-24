@@ -66,6 +66,20 @@ const busSprite = (l: number, w: number) =>
     box(g, -4.2, -0.5, 1.2, 1, 0.15, "#a11d25");
   });
 
+const ambulanceSprite = (l: number, w: number) =>
+  sprite("ambulance", l, w, (g) => {
+    box(g, -l / 2, -w / 2, l, w, 0.35, "#f7f7f0");
+    for (let x = -l / 2 + 0.1; x < l / 2 - 1.8; x += 1) {
+      box(g, x, -w / 2 + 0.05, 0.5, 0.35, 0, "#d3e02a");
+      box(g, x + 0.5, -w / 2 + 0.05, 0.5, 0.35, 0, "#1d7a46");
+      box(g, x, w / 2 - 0.4, 0.5, 0.35, 0, "#1d7a46");
+      box(g, x + 0.5, w / 2 - 0.4, 0.5, 0.35, 0, "#d3e02a");
+    }
+    box(g, l / 2 - 1.7, -w / 2 + 0.2, 0.7, w - 0.4, 0.2, GLASS);
+    box(g, -1.6, -0.18, 1.3, 0.36, 0, "#d8322a");
+    box(g, -1.13, -0.65, 0.36, 1.3, 0, "#d8322a");
+  });
+
 const cabSprite = (colour: number) => {
   const paint = PAINT[(colour + 4) % PAINT.length];
   return sprite(`cab${(colour + 4) % PAINT.length}`, 2.7, 2.5, (g) => {
@@ -125,7 +139,8 @@ function stamp(g: Ctx, pic: HTMLCanvasElement, x: number, y: number, h: number):
 }
 
 /** Which way it is signalling: -1 left, 1 right. */
-function indicating(c: Vehicle): number {
+function indicating(sim: Simulation, c: Vehicle): number {
+  if (sim.wheel?.car === c && sim.wheel.turn) return sim.wheel.turn;
   if (Math.abs(c.slide) > 0.6) return c.slide > 0 ? 1 : -1;
   const turn = c.seg.kind === "turn" ? c.seg : c.plan[0];
   if (turn && turn.kind === "turn" && Math.abs(turn.bend) > 0.5 && (c.seg === turn || c.seg.len - c.s < 45) && turn.from!.outs.length > 1) return turn.bend < 0 ? -1 : 1;
@@ -183,7 +198,7 @@ export function drawCars(g: Ctx, sim: Simulation, bridge: boolean, o: CarView): 
     }
     if (zoom < 1.6) {
       // Too small to see any detail.
-      g.fillStyle = c.spec.kind === "bus" ? "#b5232b" : c.spec.kind === "lorry" ? TRAILER[c.colour % TRAILER.length] : c.spec.kind === "van" ? VAN[c.colour % VAN.length] : PAINT[c.colour % PAINT.length];
+      g.fillStyle = c.spec.kind === "ambulance" ? (o.time % 0.4 < 0.2 ? "#3b8bff" : "#ffffff") : c.spec.kind === "bus" ? "#b5232b" : c.spec.kind === "lorry" ? TRAILER[c.colour % TRAILER.length] : c.spec.kind === "van" ? VAN[c.colour % VAN.length] : PAINT[c.colour % PAINT.length];
       const grow = zoom < 0.8 ? 1.35 : 1.1;
       g.translate(p.x, p.y);
       g.rotate(p.h);
@@ -207,10 +222,16 @@ export function drawCars(g: Ctx, sim: Simulation, bridge: boolean, o: CarView): 
       stamp(g, trailerSprite(c.colour, l - 3.1), tail.x, tail.y, tail.h);
       const cab = carPose(sim, c, o.since, 0, 2.8);
       stamp(g, cabSprite(c.colour), cab.x, cab.y, cab.h);
-    } else stamp(g, c.spec.kind === "bus" ? busSprite(l, w) : carSprite(c.spec.kind, c.colour, l, w), p.x, p.y, p.h);
+    } else stamp(g, c.spec.kind === "ambulance" ? ambulanceSprite(l, w) : c.spec.kind === "bus" ? busSprite(l, w) : carSprite(c.spec.kind, c.colour, l, w), p.x, p.y, p.h);
 
+    if (c.spec.kind === "ambulance") {
+      const pic = glow("blue", 5, [[0, "rgba(70,150,255,.95)"], [0.25, "rgba(50,130,255,.45)"], [1, "rgba(40,120,255,0)"]]);
+      const on = o.time % 0.4 < 0.2 ? -0.7 : 0.7;
+      const at = { x: p.x + Math.cos(p.h) * 0.9 - Math.sin(p.h) * on, y: p.y + Math.sin(p.h) * 0.9 + Math.cos(p.h) * on };
+      g.drawImage(pic, at.x - 5, at.y - 5, 10, 10);
+    }
     const broken = c.broken > sim.time;
-    const side = broken ? 0 : indicating(c);
+    const side = broken ? 0 : indicating(sim, c);
     if (c.a < -0.9 || c.v < 0.3) {
       g.translate(tail.x, tail.y);
       g.rotate(tail.h);

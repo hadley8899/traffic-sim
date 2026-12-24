@@ -21,6 +21,17 @@ Guidance for AI coding agents. Read `README.md` first: it explains the folders a
 Small changes have odd effects far away, so run `npm test` and then watch the starter maps in a browser. The usual
 faults are two cars each waiting for the other, and queues that never clear. Keep the test that no two cars overlap.
 
+If `winnable.test.ts` fails afterwards, first ask whether the driving got worse. Only then change the star marks.
+
+## Adding things
+
+- A challenge needs an entry in `CHALLENGES` and an answer in `winnable.test.ts`. Trials always run dry, by day and
+  without ambulances, so that everyone gets the same traffic.
+- A railway is a road of type `rail`. It is kept in `net.rails`, not `net.roads`, and a junction of only rails has no
+  entry in `net.junctions`.
+- Challenge maps save under `traffic.work.<id>`. Never let one overwrite the player's own map in `traffic.map`.
+- Sounds are made in `src/app/sound.ts`, with no audio files. They must stay quiet and start only after a click.
+
 ## Working here
 
 - TypeScript is strict. Avoid `any`. Double quotes, semicolons, two spaces, trailing commas.

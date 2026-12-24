@@ -18,6 +18,12 @@ export const COLOURS = {
 
 type Ctx = CanvasRenderingContext2D;
 
+/** What the ground looks like where a road runs off the map. */
+let edge = "127,163,92";
+export const setSnow = (snow: boolean): void => {
+  edge = snow ? "200,216,191" : "127,163,92";
+};
+
 function trace(g: Ctx, pts: Pt[], move = true): void {
   pts.forEach((p, i) => (i === 0 && move ? g.moveTo(p.x, p.y) : g.lineTo(p.x, p.y)));
 }
@@ -449,12 +455,13 @@ function ringPaint(g: Ctx, j: Junction): void {
 /** Roads run off into the distance at the edge of the map. */
 function fade(g: Ctx, a: Arm): void {
   const m = a.mouth;
-  const end = { x: m.x + Math.cos(m.h) * 14, y: m.y + Math.sin(m.h) * 14 };
-  const back = { x: end.x - Math.cos(m.h) * 26, y: end.y - Math.sin(m.h) * 26 };
+  // The mouth points off the map, so step back onto the road first.
+  const end = { x: m.x - Math.cos(m.h) * 16, y: m.y - Math.sin(m.h) * 16 };
+  const back = { x: end.x + Math.cos(m.h) * 26, y: end.y + Math.sin(m.h) * 26 };
   const grad = g.createLinearGradient(end.x, end.y, back.x, back.y);
-  grad.addColorStop(0, "rgba(127,163,92,0)");
-  grad.addColorStop(0.55, COLOURS.grass);
-  grad.addColorStop(1, COLOURS.grass);
+  grad.addColorStop(0, `rgba(${edge},0)`);
+  grad.addColorStop(0.55, `rgb(${edge})`);
+  grad.addColorStop(1, `rgb(${edge})`);
   const w = a.half + 4;
   g.fillStyle = grad;
   g.beginPath();
